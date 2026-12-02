@@ -1,12 +1,14 @@
+{# ABOUTME: One Recent feed row (List and Timeline): snippet link, entity tags, badges. #}
+{# ABOUTME: Carries data-result-id and the select-mode checkbox for bulk retract (#124). #}
 {% comment %}One feed row: an experience as a Bulma media list item. Shared by
   /recent (List) and the Timeline. Expects `exp` with: id, snippet, captured_at,
-  source, visibility, lat, lng, entities. Optional `oob_target` (a bucket slug) makes the
-  row an htmx out-of-band append into #rows-<slug> — used when a Load-more page
-  continues the previous page's day bucket (#135). The snippet link is the row's
+  source, visibility, owner, lat, lng, entities, plus `viewer` for the
+  select-mode checkbox (#124). The snippet link is the row's
   accessible name; badges carry the word + a redundant icon, never color
   alone.{% endcomment %}
-<li class="box"{% if oob_target %} hx-swap-oob="beforeend:#rows-{{ oob_target }}"{% endif %}>
+<li class="box" data-result-id="{{ exp.id }}">
   <div class="media">
+    {% include "brain/_select_checkbox.html" with r=exp %}
     <div class="media-content">
       <p class="mb-2">
         <a href="/experience/{{ exp.id }}">{{ exp.snippet }}</a>

@@ -1,3 +1,5 @@
+{# ABOUTME: One Timeline page of the Recent feed, rows bucketed into day sections (#135). #}
+{# ABOUTME: A Load-more page that continues the last bucket appends its rows out of band. #}
 {% comment %}One page of the recent feed, bucketed by day (#135). Each non-empty
   bucket is a labelled <section> with an <h2> header and its own <ul id="rows-
   <slug>">; rows reuse _feed_row.html. Doubles as the htmx Load-more response,
@@ -5,14 +7,18 @@
 
   Header-aware paging: the Load-more button carries `cont` = the slug of the
   bucket that ended the previous page. When this page's first bucket continues
-  it, those rows are emitted as out-of-band appends (oob_target) into the
-  existing #rows-<slug> list so no duplicate header is rendered; the rest of the
+  it, those rows are emitted as an out-of-band append into the existing
+  #rows-<slug> list so no duplicate header is rendered; the rest of the
   response (new sections + new button) swaps into the old button's place.
   Expects: groups (slug/label/rows), has_more, next_offset, feed_limit, cont,
   next_cont.{% endcomment %}
 {% for group in groups %}
   {% if forloop.first and group.slug == cont %}
-    {% for exp in group.rows %}{% include "brain/_feed_row.html" with oob_target=group.slug %}{% endfor %}
+    {% comment %}htmx strips the carrier tag on a beforeend OOB swap, so the attribute
+       sits on this div; putting it on each <li> lost the row's box and data-result-id.{% endcomment %}
+    <div hx-swap-oob="beforeend:#rows-{{ group.slug }}">
+      {% for exp in group.rows %}{% include "brain/_feed_row.html" %}{% endfor %}
+    </div>
   {% else %}
     <section aria-labelledby="bucket-{{ group.slug }}">
       <h2 class="title is-5" id="bucket-{{ group.slug }}">{{ group.label }}</h2>

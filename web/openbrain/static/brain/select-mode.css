@@ -1,0 +1,15 @@
+/* ABOUTME: Select-mode styles shared by Search and Recent (#117, #124): checkboxes and the retract bar. */
+/* ABOUTME: Both stay hidden until the [data-select-scope] container carries .is-selecting. */
+.select-checkbox { display: none; align-items: center; justify-content: center;
+                   min-height: 44px; min-width: 44px; margin: -0.5rem 0 -0.5rem -0.5rem;
+                   cursor: pointer; flex: none; }
+.select-checkbox input { width: 1.25rem; height: 1.25rem; cursor: pointer; }
+[data-select-scope].is-selecting .select-checkbox { display: inline-flex; }
+.retract-bar { display: none; position: sticky; bottom: 0; z-index: 10;
+               align-items: center; justify-content: space-between; gap: 0.75rem;
+               padding: 0.5rem 0.75rem; background: var(--bulma-scheme-main);
+               border-top: 1px solid var(--bulma-border); }
+[data-select-scope].is-selecting .retract-bar { display: flex; }
+.retract-bar .buttons { margin-bottom: 0; flex-wrap: nowrap; }
+.retract-bar .button { margin-bottom: 0; }
+.retract-bar .button, .select-toggle { min-height: 44px; min-width: 44px; }

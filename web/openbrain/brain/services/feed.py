@@ -22,6 +22,7 @@ SNIPPET_CHARS = 280
 # _SEARCH_SQL — `json` type, so psycopg parses it; no parse_json needed.
 # source: metadata->>'source' is the capturing tool (e.g. 'mcp'); source_kind is
 # the processing role, not the tool, so it is deliberately not used here.
+# owner gates the select-mode checkbox (#124): only owned rows can be retracted.
 # lat/lng (#43) are the geolocation columns, null on most rows; the row template
 # shows a chip only when both are present. Selected raw — no rounding here, so
 # the view-model stays the stored value and presentation owns the formatting.
@@ -31,6 +32,7 @@ _RECENT_FEED_SQL = """
            ex.captured_at         as captured_at,
            ex.metadata->>'source' as source,
            ex.visibility::text    as visibility,
+           ex.owner               as owner,
            ex.lat                 as lat,
            ex.lng                 as lng,
            coalesce((
@@ -70,6 +72,7 @@ def _format_feed_row(row: dict) -> dict:
         "captured_at": row["captured_at"],
         "source": row["source"],
         "visibility": row["visibility"],
+        "owner": row["owner"],
         "lat": row["lat"],
         "lng": row["lng"],
         "entities": row["entities"],

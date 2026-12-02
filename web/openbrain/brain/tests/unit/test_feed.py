@@ -1,3 +1,5 @@
+# ABOUTME: Unit tests for the recent-feed read service using a stub cursor (no Postgres).
+# ABOUTME: Covers row projection, snippets, paging probe, and day bucketing.
 """Unit tests for the recent-feed read service (view-model transforms, no Postgres).
 
 StubCursor feeds canned rows so we cover the Python side — projection, snippet
@@ -22,6 +24,7 @@ FEED_COLUMNS = [
     "captured_at",
     "source",
     "visibility",
+    "owner",
     "lat",
     "lng",
     "entities",
@@ -34,12 +37,23 @@ def _row(
     captured_at=None,
     source="mcp",
     visibility="private",
+    owner="7",
     lat=None,
     lng=None,
     entities=None,
 ):
     # entities is json (json_agg) → psycopg returns it already parsed as a list.
-    return (id, content, captured_at, source, visibility, lat, lng, entities or [])
+    return (
+        id,
+        content,
+        captured_at,
+        source,
+        visibility,
+        owner,
+        lat,
+        lng,
+        entities or [],
+    )
 
 
 def _patch(monkeypatch, cursor):
@@ -65,6 +79,7 @@ def test_get_recent_feed_projects_row_fields(monkeypatch):
     assert row["snippet"] == "hello world"
     assert row["source"] == "claude"
     assert row["visibility"] == "shared"
+    assert row["owner"] == "7"
     assert row["entities"][0]["canonical_name"] == "Acme"
 
 

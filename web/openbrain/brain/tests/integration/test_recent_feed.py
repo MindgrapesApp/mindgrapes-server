@@ -1,3 +1,5 @@
+# ABOUTME: Integration tests for the recent-feed read service against the dev Postgres brain.* schema.
+# ABOUTME: Seeds rows in a rolled-back transaction and checks privacy, lifecycle, and projection.
 """Integration tests for the recent-feed read service against real brain.*.
 
 Seeds rows (own / shared / private / superseded / deleted, plus an entity
@@ -208,3 +210,14 @@ def test_bucket_by_day_buckets_real_feed_rows():
     assert _bucket_of(groups, today_id) == "today"
     assert _bucket_of(groups, yest_id) == "yesterday"
     assert _bucket_of(groups, old_id) == "earlier"
+
+
+def test_projects_owner():
+    # Select mode (#124) renders a checkbox only where owner == viewer.
+    mine = _seed(VIEWER)
+    theirs = _seed(OTHER, "shared")
+
+    rows = {r["id"]: r for r in get_recent_feed(VIEWER, 100, 0)["experiences"]}
+
+    assert rows[mine]["owner"] == VIEWER
+    assert rows[theirs]["owner"] == OTHER
