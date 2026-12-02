@@ -1,7 +1,8 @@
 {% comment %}Search results region. Expects: q; results (None = no query yet,
   [] = zero matches, else a list); error (embedding failure). Only the populated
   heading carries data-results-heading, so focus lands there after an htmx swap
-  while the zero-result state leaves focus in the search field.{% endcomment %}
+  while the zero-result state leaves focus in the search field. Also expects
+  viewer, show_more and next_limit for select mode and Show more (#117).{% endcomment %}
 {% if error %}
   <div class="notification is-warning" role="status">
     <span aria-hidden="true">⚠</span>
@@ -11,14 +12,22 @@
 {% elif results is None %}
   <p class="has-text-grey">Enter a query to search across everything you've stored.</p>
 {% elif results %}
-  <h2 class="title is-5" data-results-heading tabindex="-1">
-    {{ results|length }} result{{ results|length|pluralize }} for “{{ q }}”
-  </h2>
+  <div class="results-head">
+    <h2 class="title is-5 mb-0" data-results-heading tabindex="-1">
+      <span data-results-count>{{ results|length }}</span>
+      <span data-results-noun>result{{ results|length|pluralize }}</span> for “{{ q }}”
+    </h2>
+    <button type="button" class="button is-small select-toggle" data-testid="select-toggle"
+            aria-pressed="false">Select</button>
+  </div>
   {% for r in results %}
-    <article class="box">
-      <p class="mb-3">
-        <a href="/experience/{{ r.id }}">{{ r.content|truncatechars:200 }}</a>
-      </p>
+    <article class="box" data-result-id="{{ r.id }}">
+      <div class="result-row mb-3">
+        {% include "brain/_select_checkbox.html" %}
+        <p>
+          <a href="/experience/{{ r.id }}">{{ r.content|truncatechars:200 }}</a>
+        </p>
+      </div>
       <div class="field is-grouped is-grouped-multiline mb-2">
         <div class="control">
           <div class="tags has-addons">
@@ -51,6 +60,12 @@
       </p>
     </article>
   {% endfor %}
+  {% if show_more %}
+    <button type="button" class="button is-fullwidth mb-4" data-testid="show-more"
+            hx-get="/search?q={{ q|urlencode }}&amp;limit={{ next_limit }}"
+            hx-target="#results" hx-swap="innerHTML">Show more results</button>
+  {% endif %}
+  {% include "brain/_retract_bar.html" %}
 {% else %}
   <h2 class="title is-5">No results for “{{ q }}”</h2>
   <p class="has-text-grey">Nothing matched. Try different words — search blends
