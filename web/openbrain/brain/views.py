@@ -7,6 +7,7 @@ member (viewer_id) — never the all-seeing null viewer the MCP service allows.
 """
 
 import json
+import uuid
 
 from django.http import (
     Http404,
@@ -21,9 +22,14 @@ from django.utils import timezone
 from openbrain.brain.auth import brain_login_required, viewer_id
 from openbrain.brain.db import brain_schema_present
 from openbrain.brain.embeddings import EmbeddingError
-from openbrain.brain.exceptions import ExperienceNotFound, NotOwner
+from openbrain.brain.exceptions import ExperienceNotFound, NotOwner, Superseded
 from openbrain.brain.services.activity import get_activity
-from openbrain.brain.services.deletes import get_usage, soft_delete_experience
+from openbrain.brain.services.deletes import (
+    get_usage,
+    retract_experiences,
+    retract_preview,
+    soft_delete_experience,
+)
 from openbrain.brain.services.edits import edit_experience
 from openbrain.brain.services.feed import bucket_by_day, get_recent_feed
 from openbrain.brain.services.mcp_reads import pending_reviews
@@ -507,6 +513,55 @@ def experience_delete(request, id):
         "brain/_delete_modal.html",
         {"experience": experience, "usage": get_usage(viewer, experience_id)},
     )
+
+
+MAX_RETRACT_BATCH = 50
+
+
+def _retract_ids(querydict):
+    """Normalised, deduped ids from repeated `id` params; None when the batch is invalid."""
+    ids = []
+    for raw in querydict.getlist("id"):
+        try:
+            value = str(uuid.UUID(raw))
+        except ValueError:
+            return None
+        if value not in ids:
+            ids.append(value)
+    if not 1 <= len(ids) <= MAX_RETRACT_BATCH:
+        return None
+    return ids
+
+
+@brain_login_required
+def experiences_retract(request):
+    """GET the bulk-retract confirm modal with counts; POST retracts the batch (#117)."""
+    if request.method not in ("GET", "POST"):
+        return HttpResponseNotAllowed(["GET", "POST"])
+    if not brain_schema_present():
+        return render(request, "brain/_schema_unavailable.html")
+    ids = _retract_ids(request.POST if request.method == "POST" else request.GET)
+    if ids is None:
+        return HttpResponseBadRequest("Provide 1 to 50 valid experience ids.")
+    viewer = viewer_id(request)
+    try:
+        if request.method == "POST":
+            result = retract_experiences(viewer, ids)
+        else:
+            preview = retract_preview(viewer, ids)
+    except ExperienceNotFound:
+        return HttpResponse("Memory not found.", status=404)
+    except NotOwner:
+        return HttpResponseForbidden("Only the owner may retract these memories.")
+    except Superseded:
+        return HttpResponse("A selected memory has been superseded.", status=409)
+
+    if request.method == "GET":
+        return render(request, "brain/_retract_modal.html", {"preview": preview})
+    gone = result["retracted"] + result["already_retracted"]
+    response = render(request, "brain/_retract_done.html", {"count": len(gone)})
+    response["HX-Trigger"] = json.dumps({"brain:retracted": {"ids": gone}})
+    return response
 
 
 @brain_login_required

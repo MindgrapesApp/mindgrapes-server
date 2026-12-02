@@ -1,0 +1,36 @@
+{% comment %}ABOUTME: Bulk-retract confirm modal (#117), rendered into #modal-host by htmx.
+   ABOUTME: Hidden inputs carry exactly the previewed ids so the POST retracts what was confirmed.{% endcomment %}
+<div class="modal is-active" id="retract-modal" data-testid="retract-modal" role="dialog"
+     aria-modal="true" aria-labelledby="retract-modal-title">
+  <div class="modal-background" hx-on:click="this.closest('#retract-modal').remove()"></div>
+  <div class="modal-card">
+    <header class="modal-card-head">
+      <p class="modal-card-title" id="retract-modal-title">Retract
+        <span data-testid="retract-count">{{ preview.count }}</span>
+        memor{{ preview.count|pluralize:"y,ies" }}?</p>
+      <button class="delete" aria-label="close"
+              hx-on:click="this.closest('#retract-modal').remove()"></button>
+    </header>
+    <section class="modal-card-body">
+      <p><strong data-testid="retract-claims">{{ preview.claims_to_retract }}</strong>
+        claim{{ preview.claims_to_retract|pluralize }} will be retracted. These memories
+        mention <strong data-testid="retract-entities">{{ preview.mentioned_entity_count }}</strong>
+        entit{{ preview.mentioned_entity_count|pluralize:"y,ies" }}.</p>
+      <p class="mt-3">Retracted memories stay reachable afterwards with a retracted banner.</p>
+      {% for id in preview.ids %}<input type="hidden" name="id" value="{{ id }}">{% endfor %}
+      <div id="retract-status" data-testid="retract-status-host" role="status"></div>
+    </section>
+    <footer class="modal-card-foot">
+      <button class="button is-danger" id="retract-confirm"
+              hx-post="/experiences/retract"
+              hx-include="#retract-modal [name=id]"
+              hx-target="#retract-status" hx-swap="innerHTML">
+        Retract
+      </button>
+      <button class="button" autofocus
+              hx-on:click="this.closest('#retract-modal').remove()">
+        Cancel
+      </button>
+    </footer>
+  </div>
+</div>
