@@ -182,7 +182,13 @@ services:
   # consolidator. Skips migrate-on-boot (web owns migrations); run_consolidation runs its own
   # schema boot-gate.
   consolidation:
-    image: openbrain-web:dev
+    build:
+      context: ./web
+      dockerfile: Dockerfile.dev
+      target: worker
+      args:
+        SPACY_MODEL: en_core_web_sm
+    image: openbrain-worker:dev
     container_name: openbrain-dev-consolidation
     restart: unless-stopped
     depends_on:
@@ -195,6 +201,7 @@ services:
     environment:
       DJANGO_SETTINGS_MODULE: config.settings.docker
       DATABASE_URL: postgres://openbrain:devpassword@postgres:5432/openbrain_dev
+      SPACY_MODEL: en_core_web_sm
     volumes:
       - ./web:/app
       - /app/.venv  # mask the host venv (wrong platform inside the container)

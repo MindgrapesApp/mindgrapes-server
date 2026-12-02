@@ -5,7 +5,7 @@
 # source in (no bind mount in prod), defaults to config.settings.production, and
 # the entrypoint runs collectstatic in addition to migrate.
 
-FROM python:3.12-slim
+FROM python:3.12-slim AS app
 
 # uv for dependency installation.
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
@@ -35,3 +35,19 @@ EXPOSE 8000
 ENTRYPOINT ["entrypoint.sh"]
 CMD ["uvicorn", "config.asgi:application", \
      "--host", "0.0.0.0", "--port", "8000", "--workers", "3"]
+
+# Consolidation worker (#129): the app image plus spaCy and one model. Only the
+# consolidation service builds this target; web never imports spaCy. torch (CPU
+# wheel) is needed only by transformer (_trf) models.
+FROM app AS worker
+ARG SPACY_MODEL=en_core_web_trf
+ARG SPACY_MODEL_VERSION=3.8.0
+ENV SPACY_MODEL=${SPACY_MODEL}
+USER root
+RUN uv pip install --system --no-cache -r pyproject.toml --extra nlp \
+ && if [ "${SPACY_MODEL%_trf}" != "${SPACY_MODEL}" ]; then \
+      uv pip install --system --no-cache torch --index-url https://download.pytorch.org/whl/cpu; \
+    fi \
+ && uv pip install --system --no-cache \
+      "https://github.com/explosion/spacy-models/releases/download/${SPACY_MODEL}-${SPACY_MODEL_VERSION}/${SPACY_MODEL}-${SPACY_MODEL_VERSION}-py3-none-any.whl"
+USER appuser

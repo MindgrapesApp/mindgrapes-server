@@ -30,6 +30,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Consolidation worker only (#129): the model wheel and torch are installed by
+# the Dockerfile worker stage per SPACY_MODEL, not here.
+nlp = [
+    "spacy>=3.8,<3.9",
+]
 dev = [
     "pre-commit>=3",
     "pytest>=8.0",
