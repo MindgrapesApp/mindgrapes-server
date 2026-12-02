@@ -132,3 +132,18 @@ def test_connect_covers_non_claude_clients_and_a_generic_bridge():
     # interpolates the live address — covers any client we don't list by name.
     assert b"npx -y mcp-remote" in res.content
     assert settings.BRAIN_MCP_URL.encode() in res.content
+
+
+def test_connect_covers_gemini_web_and_cli():
+    http, _ = _logged_in()
+
+    res = http.get(CONNECT_URL)
+
+    assert b"Gemini CLI" in res.content
+    # The CLI command interpolates the live address so it pastes ready to run.
+    assert (
+        f"gemini mcp add --transport http mind-grapes {settings.BRAIN_MCP_URL}".encode()
+        in res.content
+    )
+    # The Gemini web app reaches custom MCP servers through Developer Mode.
+    assert b"gemini.google.com/devmode" in res.content
