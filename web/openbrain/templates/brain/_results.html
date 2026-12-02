@@ -61,7 +61,7 @@
     </article>
   {% endfor %}
   {% if show_more %}
-    <button type="button" class="button is-fullwidth mb-4" data-testid="show-more"
+    <button type="button" class="button is-fullwidth mb-4 show-more" data-testid="show-more"
             hx-get="/search?q={{ q|urlencode }}&amp;limit={{ next_limit }}"
             hx-target="#results" hx-swap="innerHTML">Show more results</button>
   {% endif %}

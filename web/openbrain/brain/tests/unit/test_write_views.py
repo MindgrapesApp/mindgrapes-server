@@ -340,5 +340,36 @@ def test_bulk_retract_post_sets_hx_trigger_ids(client, member, schema_on, monkey
     assert json.loads(resp["HX-Trigger"])["brain:retracted"]["ids"] == [ID, NEW_ID]
 
 
+def test_bulk_retract_status_counts_only_newly_retracted(
+    client, member, schema_on, monkeypatch
+):
+    client.force_login(member)
+    monkeypatch.setattr(
+        "openbrain.brain.views.retract_experiences",
+        lambda v, ids: {
+            "retracted": [ID],
+            "already_retracted": [NEW_ID],
+            "retracted_claim_ids": [],
+        },
+    )
+    resp = client.post("/experiences/retract", {"id": [ID, NEW_ID]})
+    assert 'data-retracted-count="1"' in resp.content.decode()
+    assert json.loads(resp["HX-Trigger"])["brain:retracted"]["ids"] == [ID, NEW_ID]
+
+
+def test_bulk_retract_post_without_csrf_token_is_403(member, schema_on, monkeypatch):
+    from django.test import Client
+
+    called = []
+    monkeypatch.setattr(
+        "openbrain.brain.views.retract_experiences",
+        lambda v, ids: called.append(ids),
+    )
+    strict = Client(enforce_csrf_checks=True)
+    strict.force_login(member)
+    assert strict.post("/experiences/retract", {"id": [ID]}).status_code == 403
+    assert called == []
+
+
 def test_bulk_retract_requires_login(client):
     assert client.post("/experiences/retract", {"id": [ID]}).status_code == 302

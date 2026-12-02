@@ -220,7 +220,7 @@ def test_conflict_shows_error_and_keeps_rows(phone, member):
 
 
 def test_tap_targets_44px(phone, member):
-    member.seed(2)
+    member.seed(12)
     _search(phone, member.token)
     _enter_select(phone)
     boxes = phone.get_by_test_id("select-checkbox")
@@ -228,6 +228,7 @@ def test_tap_targets_44px(phone, member):
     targets = boxes.all() + [
         phone.get_by_test_id("select-cancel"),
         phone.get_by_test_id("retract-open"),
+        phone.get_by_test_id("show-more"),
     ]
     for target in targets:
         box = target.bounding_box()

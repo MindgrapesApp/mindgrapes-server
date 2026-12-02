@@ -559,7 +559,9 @@ def experiences_retract(request):
     if request.method == "GET":
         return render(request, "brain/_retract_modal.html", {"preview": preview})
     gone = result["retracted"] + result["already_retracted"]
-    response = render(request, "brain/_retract_done.html", {"count": len(gone)})
+    response = render(
+        request, "brain/_retract_done.html", {"count": len(result["retracted"])}
+    )
     response["HX-Trigger"] = json.dumps({"brain:retracted": {"ids": gone}})
     return response
 

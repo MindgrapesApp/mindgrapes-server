@@ -9,6 +9,9 @@ no-op — the coalesce keeps the original timestamp and no further rows are writ
 get_usage backs the delete-confirm modal: claim count, mentioned-entity count,
 and entity names, gated by the same read-privacy rule (missing or not-readable →
 None, which the view renders as a 404).
+
+retract_preview and retract_experiences are the batch retract for the Search page
+(#117): a read-only preview of the batch, then one all-or-nothing retract.
 """
 
 from datetime import datetime
