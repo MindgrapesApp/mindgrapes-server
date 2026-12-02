@@ -1,3 +1,5 @@
+# ABOUTME: Unit tests for the recent-feed read service using a stub cursor (no Postgres).
+# ABOUTME: Covers row projection, snippets, paging probe, and day bucketing.
 """Unit tests for the recent-feed read service (view-model transforms, no Postgres).
 
 StubCursor feeds canned rows so we cover the Python side — projection, snippet

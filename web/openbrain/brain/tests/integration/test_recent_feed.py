@@ -1,3 +1,5 @@
+# ABOUTME: Integration tests for the recent-feed read service against the dev Postgres brain.* schema.
+# ABOUTME: Seeds rows in a rolled-back transaction and checks privacy, lifecycle, and projection.
 """Integration tests for the recent-feed read service against real brain.*.
 
 Seeds rows (own / shared / private / superseded / deleted, plus an entity

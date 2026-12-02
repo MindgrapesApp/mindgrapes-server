@@ -1,3 +1,5 @@
+# ABOUTME: Brain UI views: thin function-based views over the brain.* read and write services.
+# ABOUTME: Dashboard, search, recent, activity, entity, experience, review, and retract pages.
 """Brain UI views — thin FBVs that orchestrate a read service and render.
 
 Every view is gated by brain_login_required and guards on brain_schema_present()
@@ -564,7 +566,11 @@ def experiences_retract(request):
     response = render(
         request, "brain/_retract_done.html", {"count": len(result["retracted"])}
     )
-    response["HX-Trigger"] = json.dumps({"brain:retracted": {"ids": gone}})
+    # ids drives row removal; retracted counts only rows that left the live feed
+    # just now, which is what Recent's Load-more offset must shift by (#124).
+    response["HX-Trigger"] = json.dumps(
+        {"brain:retracted": {"ids": gone, "retracted": len(result["retracted"])}}
+    )
     return response
 
 

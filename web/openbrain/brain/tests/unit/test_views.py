@@ -1,3 +1,5 @@
+# ABOUTME: Unit tests for the brain UI views on sqlite: routing, auth gate, schema guard, rendering.
+# ABOUTME: Read services are monkeypatched, so templates render from canned rows.
 """Unit tests for the brain views (routing, auth gate, schema guard, rendering).
 
 These run on sqlite, where brain.* is absent, so the schema guard short-circuits

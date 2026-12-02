@@ -1,3 +1,5 @@
+{# ABOUTME: The /recent page: List and Timeline tabs over the viewer's newest captures, with Load more. #}
+{# ABOUTME: Hosts select mode and bulk retract (#124), shifting the Load-more offset after a retract. #}
 {% extends "base.html" %}
 {% load static %}
 {% block title %}Recent — Mind Grapes{% endblock %}
@@ -78,17 +80,27 @@
     // The feed pages by offset over live rows, so each retract (#124) shifts
     // the unseen rows up. Pull the pending Load-more offset back by the number
     // retracted since that button was rendered, or those rows would be skipped.
+    // The shift is only spent once a Load-more swap succeeds, so a failed
+    // request retried from the same button still sends the corrected offset.
     (function () {
       var retracted = 0;
+      var sent = 0;
       document.body.addEventListener('brain:retracted', function (e) {
-        retracted += ((e.detail && e.detail.ids) || []).length;
+        retracted += (e.detail && e.detail.retracted) || 0;
       });
       document.body.addEventListener('htmx:configRequest', function (e) {
-        if (e.detail.elt.id !== 'feed-more' || !retracted) return;
+        if (e.detail.elt.id !== 'feed-more') return;
+        sent = retracted;
+        if (!sent) return;
         e.detail.path = e.detail.path.replace(/([?&]offset=)(\d+)/, function (m, key, n) {
-          return key + Math.max(0, parseInt(n, 10) - retracted);
+          return key + Math.max(0, parseInt(n, 10) - sent);
         });
-        retracted = 0;
+      });
+      document.body.addEventListener('htmx:afterSwap', function (e) {
+        var swapped = e.detail.target && e.detail.target.id;
+        if (swapped !== 'feed-more-li' && swapped !== 'feed-more-wrap') return;
+        retracted -= sent;
+        sent = 0;
       });
     })();
 

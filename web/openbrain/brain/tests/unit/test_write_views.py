@@ -355,6 +355,8 @@ def test_bulk_retract_status_counts_only_newly_retracted(
     resp = client.post("/experiences/retract", {"id": [ID, NEW_ID]})
     assert 'data-retracted-count="1"' in resp.content.decode()
     assert json.loads(resp["HX-Trigger"])["brain:retracted"]["ids"] == [ID, NEW_ID]
+    # Recent's Load-more offset shifts only by rows that left the live feed now (#124).
+    assert json.loads(resp["HX-Trigger"])["brain:retracted"]["retracted"] == 1
 
 
 def test_bulk_retract_post_without_csrf_token_is_403(member, schema_on, monkeypatch):

@@ -305,3 +305,33 @@ def test_recent_load_more_after_retract_skips_nothing(phone, member, view):
 
     expect(_row(phone, third)).to_have_count(1)
     expect(_row(phone, third)).to_be_visible()
+
+
+def test_recent_failed_load_more_retry_after_retract_skips_nothing(phone, member):
+    # The offset shift must survive a failed Load-more, so the retry still
+    # asks for the corrected offset rather than the button's stale one.
+    third, second, first = member.seed(3)
+    phone.goto("/recent?limit=2")
+    _enter_select(phone, "#feed")
+    _box(phone, first).check()
+    _box(phone, second).check()
+    phone.get_by_test_id("retract-open").click()
+    phone.locator("#retract-confirm").click()
+    expect(_row(phone, first)).to_have_count(0)
+
+    failed = []
+
+    def fail_once(route):
+        if not failed:
+            failed.append(route.request.url)
+            route.fulfill(status=500, body="boom")
+        else:
+            route.continue_()
+
+    phone.route("**/recent?offset=*", fail_once)
+    with phone.expect_response(lambda r: "offset=" in r.url and r.status == 500):
+        phone.locator("#feed-more").click()
+    with phone.expect_response(lambda r: "offset=" in r.url and r.status == 200):
+        phone.locator("#feed-more").click()
+
+    expect(_row(phone, third)).to_have_count(1)
