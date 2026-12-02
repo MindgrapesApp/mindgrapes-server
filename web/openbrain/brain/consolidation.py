@@ -95,6 +95,7 @@ def handle_notification(
     max_attempts: int = MAX_CONSOLIDATION_ATTEMPTS,
     extracted_by: str = CONSOLIDATION_EXTRACTED_BY,
     logger=None,
+    review=None,
 ) -> dict:
     """Handle one consolidation notification for ``experience_id``.
 
@@ -143,6 +144,17 @@ def handle_notification(
             "error": str(err),
         }
 
+    review_surface = None
+    if review is not None:
+        try:
+            review_surface = review(row["content"])
+        except Exception as err:  # noqa: BLE001 — review is advisory; never fail the row.
+            logger.warning(
+                "consolidation: %s surface review unavailable, continuing without (%s)",
+                experience_id,
+                type(err).__name__,
+            )
+
     acc = new_accumulator()
     try:
         with transaction.atomic(), brain_cursor() as cursor:
@@ -158,6 +170,7 @@ def handle_notification(
                     extracted_by,
                     acc,
                     bindings,
+                    review_surface,
                 )
             cursor.execute(_SET_STATUS_SQL, ["complete", row["id"]])
     except Exception as err:  # noqa: BLE001 — a failed write is also a retry.
@@ -193,6 +206,10 @@ def handle_notification(
         "claim_sources_inserted": acc["claim_sources_inserted"],
         "claims_skipped_self": acc["claims_skipped_self"],
         "provisional_binds_queued": acc["provisional_binds_queued"],
+        "surfaces_repaired": acc["surfaces_repaired"],
+        "surfaces_dropped": acc["surfaces_dropped"],
+        "surfaces_flagged": acc["surfaces_flagged"],
+        "claims_skipped_surface": acc["claims_skipped_surface"],
     }
 
 

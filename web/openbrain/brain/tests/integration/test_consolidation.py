@@ -488,3 +488,19 @@ def test_real_notify_end_to_end(brain_db):
         stop.set()
         worker.join(timeout=5)
         _cleanup(eid, [subj, obj])
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("brain_write_txn")
+def test_reviewer_exception_does_not_fail_consolidation():
+    eid = _seed_inprogress()
+
+    def review(_content):
+        raise RuntimeError("simulated spaCy failure")
+
+    outcome = handle_notification(eid, extract=_mock_extract_ok, review=review)
+
+    assert outcome["status"] == "complete"
+    assert outcome["claims_inserted"] == 1
+    assert outcome["surfaces_repaired"] == 0
+    assert _status(eid)[0] == "complete"
