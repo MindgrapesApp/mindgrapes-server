@@ -1,5 +1,6 @@
 # ABOUTME: Pure decision rules that judge an extracted entity name against tokens.
 # ABOUTME: Never imports spaCy; the pipeline adapts Docs into Tok lists.
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -65,13 +66,24 @@ def _supported(inside: list[Tok], kind: str) -> bool:
     return False
 
 
+def _locate(tokens: list[Tok], text: str, surface: str) -> tuple[int, int] | None:
+    if not surface:
+        return None
+    starts = {t.start for t in tokens}
+    ends = {t.end for t in tokens}
+    for m in re.finditer(re.escape(surface), text, re.IGNORECASE):
+        if m.start() in starts and m.end() in ends:
+            return m.start(), m.end()
+    return None
+
+
 def review(tokens: list[Tok], text: str, surface: str, kind: str) -> Verdict:
     if kind not in REVIEWED_KINDS:
         return Verdict("keep", surface, "kind_not_reviewed")
-    begin = text.lower().find(surface.lower())
-    if begin < 0 or not surface:
+    span = _locate(tokens, text, surface)
+    if span is None:
         return Verdict("keep", surface, "surface_not_found")
-    end = begin + len(surface)
+    begin, end = span
     inside = [t for t in tokens if t.start >= begin and t.end <= end]
 
     if _open_loop_shape(inside):

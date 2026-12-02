@@ -113,3 +113,28 @@ def test_surface_location_is_case_insensitive():
 def test_module_does_not_import_spacy():
     code = "import openbrain.brain.nlp.surfaces, sys; assert 'spacy' not in sys.modules"
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_mid_token_match_is_kept_not_dropped():
+    text = "talked to Danaher today"
+    tokens = toks(text, [("Danaher", "PROPN", "ORG")])
+    verdict = review(tokens, text, "Dana", "person")
+    assert verdict == Verdict("keep", "Dana", "surface_not_found")
+
+
+def test_later_token_aligned_occurrence_is_used():
+    text = "Jodana said to reconnect with Dana"
+    tokens = toks(
+        text,
+        [
+            ("Jodana", "PROPN", ""),
+            ("said", "VERB", ""),
+            ("to", "PART", ""),
+            ("reconnect", "VERB", ""),
+            ("with", "ADP", ""),
+            ("Dana", "PROPN", "PERSON"),
+        ],
+    )
+    verdict = review(tokens, text, "Dana", "person")
+    assert verdict.action == "keep"
+    assert verdict.reason == "ok"
