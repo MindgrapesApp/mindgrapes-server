@@ -58,19 +58,19 @@ def member(brain_live_server):
         state.session_key = bf.login_session(user)
 
         def seed(count=1, owner=None, visibility="private"):
-            ids = [
-                bf.seed_experience(
-                    owner or state.viewer, token, visibility, len(state.seeded) + i
+            ids = []
+            for _ in range(count):
+                eid = bf.seed_experience(
+                    owner or state.viewer, token, visibility, len(state.seeded)
                 )
-                for i in range(count)
-            ]
-            state.seeded.extend(ids)
+                state.seeded.append(eid)
+                ids.append(eid)
             return ids
 
         state.seed = seed
         yield state
     finally:
-        bf.cleanup(state.seeded, state.session_key, user)
+        bf.cleanup(state.seeded, state.session_key, user, token)
 
 
 @pytest.fixture

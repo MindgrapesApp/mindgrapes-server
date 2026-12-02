@@ -81,37 +81,57 @@ def is_retracted(experience_id):
         return cur.fetchone()[0]
 
 
-def cleanup(experience_ids, session_key, user):
-    """Delete exactly what a test seeded, children first, and nothing else."""
+def cleanup(experience_ids, session_key, user, token):
+    """Delete exactly what a test seeded, children first, and nothing else.
+
+    Each phase runs even if an earlier one raised; the first error is re-raised
+    at the end so a failed delete is never silent.
+    """
+    errors = []
+    for phase in (
+        lambda: _delete_seeded_rows(experience_ids, token),
+        lambda: session_key and SessionStore(session_key=session_key).delete(),
+        lambda: user is not None and user.delete(),
+    ):
+        try:
+            phase()
+        except Exception as exc:
+            errors.append(exc)
+    if errors:
+        raise errors[0]
+
+
+def _delete_seeded_rows(experience_ids, token):
     with connection.cursor() as cur:
-        if experience_ids:
+        # Fallback for a row committed before its id was tracked: the content
+        # starts with this test's unique token, so nothing else can match.
+        cur.execute(
+            "select id::text from brain.experiences where content like %s",
+            [f"{token} %"],
+        )
+        ids = sorted(set(experience_ids) | {r[0] for r in cur.fetchall()})
+        if not ids:
+            return
+        cur.execute(
+            "select cs.claim_id::text from brain.claim_sources cs "
+            "where cs.experience_id = any(%s::uuid[]) "
+            "and not exists (select 1 from brain.claim_sources o "
+            "where o.claim_id = cs.claim_id "
+            "and o.experience_id <> all(%s::uuid[]))",
+            [ids, ids],
+        )
+        claim_ids = [r[0] for r in cur.fetchall()]
+        cur.execute(
+            "delete from brain.correction_events where target_id = any(%s::uuid[])",
+            [ids + claim_ids],
+        )
+        if claim_ids:
             cur.execute(
-                "select cs.claim_id::text from brain.claim_sources cs "
-                "where cs.experience_id = any(%s::uuid[]) "
-                "and not exists (select 1 from brain.claim_sources o "
-                "where o.claim_id = cs.claim_id "
-                "and o.experience_id <> all(%s::uuid[]))",
-                [experience_ids, experience_ids],
+                "delete from brain.claims where id = any(%s::uuid[])", [claim_ids]
             )
-            claim_ids = [r[0] for r in cur.fetchall()]
-            cur.execute(
-                "delete from brain.correction_events where target_id = any(%s::uuid[])",
-                [experience_ids + claim_ids],
-            )
-            if claim_ids:
-                cur.execute(
-                    "delete from brain.claims where id = any(%s::uuid[])", [claim_ids]
-                )
-            cur.execute(
-                "update brain.experiences set superseded_by = null "
-                "where id = any(%s::uuid[])",
-                [experience_ids],
-            )
-            cur.execute(
-                "delete from brain.experiences where id = any(%s::uuid[])",
-                [experience_ids],
-            )
-    if session_key:
-        SessionStore(session_key=session_key).delete()
-    if user is not None:
-        user.delete()
+        cur.execute(
+            "update brain.experiences set superseded_by = null "
+            "where id = any(%s::uuid[])",
+            [ids],
+        )
+        cur.execute("delete from brain.experiences where id = any(%s::uuid[])", [ids])
