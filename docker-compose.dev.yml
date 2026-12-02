@@ -90,6 +90,7 @@ services:
     build:
       context: ./web
       dockerfile: Dockerfile.dev
+      target: dev
     image: openbrain-web:dev
     container_name: openbrain-dev-web
     restart: unless-stopped

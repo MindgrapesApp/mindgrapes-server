@@ -36,6 +36,7 @@ services:
     build:
       context: ./web
       dockerfile: Dockerfile
+      target: app
     image: openbrain-web:local
     container_name: openbrain-web
     restart: unless-stopped

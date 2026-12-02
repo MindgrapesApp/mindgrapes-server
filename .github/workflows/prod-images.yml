@@ -21,6 +21,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: ./web
+          target: app
           push: false
           load: true
           tags: openbrain-web:ci

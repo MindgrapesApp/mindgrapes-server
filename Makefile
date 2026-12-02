@@ -54,10 +54,10 @@ dev-test-integration:  ## Run brain.* + mcp integration tests against the dev Po
 		-m integration --ds=config.settings.test_integration \
 		--ignore-glob='*nlp*'
 	# spaCy-dependent tests (*nlp*) run in the worker image; exit 5 = none yet.
-	$(DEV_COMPOSE) exec consolidation sh -c "python -m pytest \
-		openbrain/brain/tests/integration/*nlp* \
-		-m integration --ds=config.settings.test_integration; \
-		rc=\$$?; [ \$$rc -eq 5 ] && exit 0; exit \$$rc"
+	$(DEV_COMPOSE) exec consolidation sh -c 'set -- openbrain/brain/tests/integration/*nlp*; \
+		[ -e "$$1" ] || exit 0; \
+		python -m pytest "$$@" -m integration --ds=config.settings.test_integration; \
+		rc=$$?; [ $$rc -eq 5 ] && exit 0; exit $$rc'
 
 # Host port of the dev Postgres (docker-compose.dev.yml maps 5435); override if
 # remapped, e.g. `make dev-test-e2e PGPORT=5435`.
