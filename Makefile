@@ -27,7 +27,7 @@ reinstall: uninstall install
 # Isolated Django + brain dev environment. Never touches live data.
 DEV_COMPOSE := docker compose -f docker-compose.dev.yml
 
-.PHONY: dev-up dev-down dev-nuke dev-logs dev-migrate dev-test dev-test-integration
+.PHONY: dev-up dev-down dev-nuke dev-logs dev-migrate dev-test dev-test-integration dev-test-e2e
 
 dev-up:           ## Bring up the isolated dev stack (postgres+mcp+web+mailpit+caddy)
 	$(DEV_COMPOSE) up -d --build
@@ -52,3 +52,13 @@ dev-test-integration:  ## Run brain.* + mcp integration tests against the dev Po
 		openbrain/brain/tests/integration openbrain/mcp/tests/integration \
 		openbrain/core/tests/integration \
 		-m integration --ds=config.settings.test_integration
+
+# Host port of the dev Postgres (docker-compose.dev.yml maps 5433); override if
+# remapped, e.g. `make dev-test-e2e PGPORT=5435`.
+PGPORT ?= 5433
+
+dev-test-e2e:     ## Run the Playwright bulk-retract e2e on the host against the dev Postgres
+	cd web && PGHOST=localhost PGPORT=$(PGPORT) POSTGRES_DB=openbrain_dev \
+		POSTGRES_USER=openbrain POSTGRES_PASSWORD=devpassword \
+		uv run pytest openbrain/tests/e2e/test_bulk_retract.py \
+		-m e2e --ds=config.settings.test_integration

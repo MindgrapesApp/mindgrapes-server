@@ -1,0 +1,7 @@
+{% comment %}ABOUTME: Select-mode checkbox for one result row (#117); expects r and viewer.
+   ABOUTME: Rendered only for rows the viewer owns; hidden until an ancestor has .is-selecting.{% endcomment %}
+{% if r.owner == viewer %}
+  <label class="select-checkbox" data-testid="select-checkbox">
+    <input type="checkbox" data-select-id="{{ r.id }}" aria-label="Select this memory">
+  </label>
+{% endif %}

@@ -13,3 +13,7 @@ class ExperienceNotFound(Exception):
 
 class NotOwner(Exception):
     """The viewer may see the row but does not own it; writes are forbidden."""
+
+
+class Superseded(Exception):
+    """The experience was superseded by a newer version; it cannot be retracted."""

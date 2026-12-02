@@ -373,6 +373,38 @@ def test_search_full_page_renders_results_with_chips(client, member, monkeypatch
     assert 'name="q"' in body  # full page keeps the form
 
 
+def test_search_context_show_more_when_full_page(client, member, monkeypatch):
+    client.force_login(member)
+    monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
+    monkeypatch.setattr(
+        "openbrain.brain.views.search_experiences",
+        lambda *a: [_result_row() for _ in range(10)],
+    )
+    resp = client.get(SEARCH_URL + "?q=acme")
+    assert resp.context["show_more"] is True
+    assert resp.context["limit"] == 10
+    assert resp.context["next_limit"] == 20
+
+
+def test_search_no_show_more_at_cap(client, member, monkeypatch):
+    client.force_login(member)
+    monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
+    monkeypatch.setattr(
+        "openbrain.brain.views.search_experiences",
+        lambda *a: [_result_row() for _ in range(50)],
+    )
+    resp = client.get(SEARCH_URL + "?q=acme&limit=50")
+    assert resp.context["show_more"] is False
+    assert resp.context["next_limit"] == 50
+
+
+def test_search_context_viewer_is_user_pk(client, member, monkeypatch):
+    client.force_login(member)
+    monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
+    resp = client.get(SEARCH_URL)
+    assert resp.context["viewer"] == str(member.pk)
+
+
 def test_search_htmx_returns_results_partial_without_form(client, member, monkeypatch):
     client.force_login(member)
     monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
@@ -397,6 +429,80 @@ def test_search_embedding_failure_degrades_gracefully(client, member, monkeypatc
     resp = client.get(SEARCH_URL + "?q=x")
     assert resp.status_code == 200
     assert "unavailable" in resp.content.decode().lower()
+
+
+OWNED_ID = "11111111-1111-1111-1111-111111111111"
+OTHER_ID = "22222222-2222-2222-2222-222222222222"
+
+
+def _stub_owned_and_other(monkeypatch, member):
+    owned = dict(_result_row(), id=OWNED_ID, owner=str(member.pk))
+    other = dict(_result_row(), id=OTHER_ID, owner="someone-else")
+    monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
+    monkeypatch.setattr(
+        "openbrain.brain.views.search_experiences", lambda *a: [owned, other]
+    )
+
+
+def test_checkbox_only_for_owned_rows(client, member, monkeypatch):
+    client.force_login(member)
+    _stub_owned_and_other(monkeypatch, member)
+    body = client.get(SEARCH_URL + "?q=acme").content.decode()
+    assert body.count('data-testid="select-checkbox"') == 1
+    assert f'data-select-id="{OWNED_ID}"' in body
+    assert f'data-select-id="{OTHER_ID}"' not in body
+    # Every row is addressable for removal after a retract, owned or not.
+    assert f'data-result-id="{OWNED_ID}"' in body
+    assert f'data-result-id="{OTHER_ID}"' in body
+
+
+def test_select_toggle_and_bar_present_with_results(client, member, monkeypatch):
+    client.force_login(member)
+    _stub_owned_and_other(monkeypatch, member)
+    body = client.get(SEARCH_URL + "?q=acme").content.decode()
+    assert 'data-testid="select-toggle"' in body
+    assert 'data-testid="retract-bar"' in body
+    assert 'data-testid="select-cancel"' in body
+    assert 'data-testid="retract-open"' in body
+    assert "data-results-count>2<" in body
+
+
+def test_select_toggle_and_bar_absent_without_results(client, member, monkeypatch):
+    client.force_login(member)
+    monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
+    monkeypatch.setattr("openbrain.brain.views.search_experiences", lambda *a: [])
+    body = client.get(SEARCH_URL + "?q=acme").content.decode()
+    assert 'data-testid="select-toggle"' not in body
+    assert 'data-testid="retract-bar"' not in body
+
+
+def test_show_more_link_uses_next_limit(client, member, monkeypatch):
+    client.force_login(member)
+    monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
+    monkeypatch.setattr(
+        "openbrain.brain.views.search_experiences",
+        lambda *a: [_result_row() for _ in range(10)],
+    )
+    body = client.get(SEARCH_URL + "?q=acme+co").content.decode()
+    assert 'data-testid="show-more"' in body
+    assert 'hx-get="/search?q=acme%20co&amp;limit=20"' in body
+
+
+def test_show_more_absent_when_not_full_page(client, member, monkeypatch):
+    client.force_login(member)
+    _stub_owned_and_other(monkeypatch, member)
+    body = client.get(SEARCH_URL + "?q=acme").content.decode()
+    assert 'data-testid="show-more"' not in body
+
+
+def test_search_page_sends_csrf_header(client, member, monkeypatch):
+    client.force_login(member)
+    _stub_owned_and_other(monkeypatch, member)
+    body = client.get(SEARCH_URL + "?q=acme").content.decode()
+    assert "X-CSRFToken" in body
+    assert 'id="modal-host"' in body
+    assert body.count('id="retract-status"') == 1
+    assert "brain/select-mode.js" in body
 
 
 RECENT_URL = "/recent"

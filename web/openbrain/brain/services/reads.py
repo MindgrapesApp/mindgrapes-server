@@ -414,8 +414,11 @@ _SEARCH_SQL = """
            ), '[]'::json) as mentioned_entities,
            (select count(*)::int
               from brain.claim_sources cs
-             where cs.experience_id = h.id) as claim_count
+             where cs.experience_id = h.id) as claim_count,
+           x.owner
       from hits h
+      join brain.experiences x on x.id = h.id
+     order by h.fused_score desc, h.vec_score desc, h.lex_score desc, h.id
 """
 
 

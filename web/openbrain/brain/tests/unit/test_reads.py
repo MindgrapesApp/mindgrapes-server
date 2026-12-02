@@ -397,6 +397,7 @@ SEARCH_COLUMNS = [
     "fused_score",
     "mentioned_entities",
     "claim_count",
+    "owner",
 ]
 
 
@@ -416,6 +417,7 @@ def test_search_experiences_passes_embedding_and_viewer(monkeypatch):
         0.9,
         [{"id": "ent-1", "canonical_name": "Acme", "kind": "org"}],
         3,
+        "7",
     )
     cursor = StubCursor([(SEARCH_COLUMNS, [hit])])
     patch_brain_cursor(monkeypatch, cursor)
@@ -426,6 +428,7 @@ def test_search_experiences_passes_embedding_and_viewer(monkeypatch):
     assert results[0]["metadata"] == {"source": "chat"}  # jsonb text parsed
     assert results[0]["mentioned_entities"][0]["canonical_name"] == "Acme"
     assert results[0]["claim_count"] == 3
+    assert results[0]["owner"] == "7"
     # Params order is [query, vector-literal, limit, viewer]; the embedding is
     # passed as a pgvector literal and the viewer scopes the hybrid filter.
     _sql, params = cursor.calls[0]

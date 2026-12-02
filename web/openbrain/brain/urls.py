@@ -37,6 +37,11 @@ urlpatterns = [
         name="brain-experience-delete",
     ),
     path(
+        "experiences/retract",
+        views.experiences_retract,
+        name="brain-experiences-retract",
+    ),
+    path(
         "experience/<uuid:id>/visibility",
         views.experience_visibility,
         name="brain-experience-visibility",

@@ -6,10 +6,13 @@ HTTP status mapping (404/403/400), the success redirect, and the edit-error
 microcopy, not SQL. The DB-effect parity lives in the integration suite.
 """
 
+import json
+import uuid
+
 import pytest
 
 from openbrain.brain.embeddings import EmbeddingError
-from openbrain.brain.exceptions import NotOwner
+from openbrain.brain.exceptions import ExperienceNotFound, NotOwner, Superseded
 
 pytestmark = pytest.mark.django_db
 
@@ -228,3 +231,145 @@ def test_visibility_post_non_owner_forbidden(client, member, schema_on, monkeypa
     monkeypatch.setattr("openbrain.brain.views.set_visibility", _deny)
     resp = client.post(f"/experience/{ID}/visibility", {"visibility": "private"})
     assert resp.status_code == 403
+
+
+def _preview(ids):
+    return {
+        "count": len(ids),
+        "claims_to_retract": 1,
+        "mentioned_entity_count": 3,
+        "ids": list(ids),
+    }
+
+
+def test_bulk_retract_get_renders_modal_counts(client, member, schema_on, monkeypatch):
+    client.force_login(member)
+    monkeypatch.setattr(
+        "openbrain.brain.views.retract_preview", lambda v, ids: _preview([ID, NEW_ID])
+    )
+    resp = client.get(f"/experiences/retract?id={ID}&id={NEW_ID}")
+    assert resp.status_code == 200
+    assert 'data-testid="retract-modal"' in resp.content.decode()
+
+
+def test_modal_renders_one_hidden_id_per_previewed_id(
+    client, member, schema_on, monkeypatch
+):
+    client.force_login(member)
+    monkeypatch.setattr(
+        "openbrain.brain.views.retract_preview", lambda v, ids: _preview([ID, NEW_ID])
+    )
+    body = client.get(f"/experiences/retract?id={ID}&id={NEW_ID}").content.decode()
+    assert body.count('name="id"') == 2
+    assert f'value="{ID}"' in body and f'value="{NEW_ID}"' in body
+
+
+def test_duplicate_ids_are_deduped(client, member, schema_on, monkeypatch):
+    client.force_login(member)
+    seen = {}
+
+    def _stub(viewer, experience_ids):
+        seen["ids"] = experience_ids
+        return _preview(experience_ids)
+
+    monkeypatch.setattr("openbrain.brain.views.retract_preview", _stub)
+    assert client.get(f"/experiences/retract?id={ID}&id={ID}").status_code == 200
+    assert seen["ids"] == [ID]
+
+
+def test_uppercase_id_is_normalised(client, member, schema_on, monkeypatch):
+    client.force_login(member)
+    seen = {}
+
+    def _stub(viewer, experience_ids):
+        seen["ids"] = experience_ids
+        return _preview(experience_ids)
+
+    monkeypatch.setattr("openbrain.brain.views.retract_preview", _stub)
+    client.get(f"/experiences/retract?id={ID}&id={ID.upper()}")
+    assert seen["ids"] == [ID]
+
+
+_BAD_IDS = [
+    "",
+    "id=not-a-uuid",
+    "&".join(f"id={uuid.uuid4()}" for _ in range(51)),
+]
+
+
+@pytest.mark.parametrize("query", _BAD_IDS, ids=["none", "not-uuid", "fifty-one"])
+def test_bulk_retract_bad_ids_400(client, member, schema_on, query):
+    client.force_login(member)
+    assert client.get(f"/experiences/retract?{query}").status_code == 400
+    resp = client.post(
+        "/experiences/retract", query, content_type="application/x-www-form-urlencoded"
+    )
+    assert resp.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "exc, status", [(ExperienceNotFound, 404), (NotOwner, 403), (Superseded, 409)]
+)
+def test_bulk_retract_maps_exceptions(
+    client, member, schema_on, monkeypatch, exc, status
+):
+    client.force_login(member)
+
+    def _raise(viewer, ids):
+        raise exc(ids)
+
+    monkeypatch.setattr("openbrain.brain.views.retract_experiences", _raise)
+    monkeypatch.setattr("openbrain.brain.views.retract_preview", _raise)
+    assert client.post("/experiences/retract", {"id": [ID]}).status_code == status
+    assert client.get(f"/experiences/retract?id={ID}").status_code == status
+
+
+def test_bulk_retract_post_sets_hx_trigger_ids(client, member, schema_on, monkeypatch):
+    client.force_login(member)
+    monkeypatch.setattr(
+        "openbrain.brain.views.retract_experiences",
+        lambda v, ids: {
+            "retracted": [ID],
+            "already_retracted": [NEW_ID],
+            "retracted_claim_ids": [],
+        },
+    )
+    resp = client.post("/experiences/retract", {"id": [ID, NEW_ID]})
+    assert resp.status_code == 200
+    assert 'data-testid="retract-status"' in resp.content.decode()
+    assert json.loads(resp["HX-Trigger"])["brain:retracted"]["ids"] == [ID, NEW_ID]
+
+
+def test_bulk_retract_status_counts_only_newly_retracted(
+    client, member, schema_on, monkeypatch
+):
+    client.force_login(member)
+    monkeypatch.setattr(
+        "openbrain.brain.views.retract_experiences",
+        lambda v, ids: {
+            "retracted": [ID],
+            "already_retracted": [NEW_ID],
+            "retracted_claim_ids": [],
+        },
+    )
+    resp = client.post("/experiences/retract", {"id": [ID, NEW_ID]})
+    assert 'data-retracted-count="1"' in resp.content.decode()
+    assert json.loads(resp["HX-Trigger"])["brain:retracted"]["ids"] == [ID, NEW_ID]
+
+
+def test_bulk_retract_post_without_csrf_token_is_403(member, schema_on, monkeypatch):
+    from django.test import Client
+
+    called = []
+    monkeypatch.setattr(
+        "openbrain.brain.views.retract_experiences",
+        lambda v, ids: called.append(ids),
+    )
+    strict = Client(enforce_csrf_checks=True)
+    strict.force_login(member)
+    assert strict.post("/experiences/retract", {"id": [ID]}).status_code == 403
+    assert called == []
+
+
+def test_bulk_retract_requires_login(client):
+    assert client.post("/experiences/retract", {"id": [ID]}).status_code == 302

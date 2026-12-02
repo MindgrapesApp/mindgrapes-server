@@ -15,8 +15,12 @@ import pytest
 from django.db import connection
 from django.test import override_settings
 
-from openbrain.brain.exceptions import NotOwner
-from openbrain.brain.services.deletes import soft_delete_experience
+from openbrain.brain.exceptions import NotOwner, Superseded
+from openbrain.brain.services.deletes import (
+    retract_experiences,
+    retract_preview,
+    soft_delete_experience,
+)
 from openbrain.brain.services.edits import edit_experience, update_experience
 from openbrain.brain.services.visibility import set_visibility
 
@@ -71,6 +75,57 @@ def _seed_claim_sourced_only_by(experience_id):
             [claim_id, experience_id],
         )
     return claim_id
+
+
+def _seed_claim_sourced_by(*experience_ids):
+    entity_id = str(uuid.uuid4())
+    claim_id = str(uuid.uuid4())
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.entities (id, kind, canonical_name) "
+            "values (%s::uuid, 'concept'::brain.entity_kind, %s)",
+            [entity_id, f"itest-entity-{entity_id[:8]}"],
+        )
+        cur.execute(
+            "insert into brain.claims (id, subject_id, predicate, polarity) "
+            "values (%s::uuid, %s::uuid, 'relates_to', 'asserted'::brain.polarity)",
+            [claim_id, entity_id],
+        )
+        for eid in experience_ids:
+            cur.execute(
+                "insert into brain.claim_sources "
+                "(claim_id, experience_id, support_kind) "
+                "values (%s::uuid, %s::uuid, 'verbatim'::brain.support_kind)",
+                [claim_id, eid],
+            )
+    return claim_id
+
+
+def _seed_mention(experience_id, entity_id):
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.mentions (experience_id, entity_id, surface_form, field) "
+            "values (%s::uuid, %s::uuid, 'x', 'topics')",
+            [experience_id, entity_id],
+        )
+
+
+def _seed_entity():
+    entity_id = str(uuid.uuid4())
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.entities (id, kind, canonical_name) "
+            "values (%s::uuid, 'concept'::brain.entity_kind, %s)",
+            [entity_id, f"itest-entity-{entity_id[:8]}"],
+        )
+    return entity_id
+
+
+def _is_deleted(eid):
+    return _scalar(
+        "select deleted_at is not null from brain.experiences where id = %s::uuid",
+        [eid],
+    )
 
 
 def _scalar(sql, params):
@@ -339,3 +394,109 @@ def test_update_experience_rejects_bad_visibility():
     eid = _seed_experience()
     with pytest.raises(ValueError, match="must be 'private' or 'shared'"):
         update_experience(VIEWER, eid, {"visibility": "public"})
+
+
+# --- batch retract (#117) ------------------------------------------------------
+
+
+def test_retract_batch_with_unowned_id_changes_nothing():
+    a = _seed_experience()
+    b = _seed_experience(owner=OTHER, visibility="shared")
+
+    with pytest.raises(NotOwner):
+        retract_experiences(VIEWER, [a, b])
+
+    assert _is_deleted(a) is False
+    assert _is_deleted(b) is False
+
+
+def test_retract_batch_superseded_id_changes_nothing():
+    a = _seed_experience()
+    b = _seed_experience()
+    with connection.cursor() as cur:
+        cur.execute(
+            "update brain.experiences set superseded_by = %s::uuid where id = %s::uuid",
+            [a, b],
+        )
+
+    with pytest.raises(Superseded):
+        retract_experiences(VIEWER, [a, b])
+
+    assert _is_deleted(a) is False
+
+
+def test_shared_claim_retracted_only_when_all_sources_in_batch():
+    a = _seed_experience()
+    b = _seed_experience()
+    claim = _seed_claim_sourced_by(a, b)
+
+    assert retract_preview(VIEWER, [a, b])["claims_to_retract"] == 1
+    assert retract_preview(VIEWER, [a])["claims_to_retract"] == 0
+
+    result = retract_experiences(VIEWER, [a, b])
+
+    assert (
+        _scalar("select polarity::text from brain.claims where id = %s::uuid", [claim])
+        == "retracted"
+    )
+    assert claim in result["retracted_claim_ids"]
+
+
+def test_retract_batch_writes_one_event_per_experience_and_claim():
+    a = _seed_experience()
+    b = _seed_experience()
+    c1 = _seed_claim_sourced_only_by(a)
+
+    retract_experiences(VIEWER, [a, b])
+
+    assert (
+        _scalar(
+            "select count(*) from brain.correction_events "
+            "where target_id in (%s::uuid, %s::uuid, %s::uuid)",
+            [a, b, c1],
+        )
+        == 3
+    )
+    assert (
+        _scalar(
+            "select count(*) from brain.correction_events "
+            "where target_id in (%s::uuid, %s::uuid, %s::uuid) "
+            "and created_by = %s",
+            [a, b, c1, f"ui-session:{VIEWER}"],
+        )
+        == 3
+    )
+
+
+def test_retract_batch_already_retracted_is_reported_not_rewritten():
+    a = _seed_experience()
+    b = _seed_experience()
+    soft_delete_experience(VIEWER, a)
+
+    result = retract_experiences(VIEWER, [a, b])
+
+    assert result["already_retracted"] == [a]
+    assert result["retracted"] == [b]
+    assert (
+        _scalar(
+            "select count(*) from brain.correction_events "
+            "where target_kind = 'experience' and target_id = %s::uuid",
+            [a],
+        )
+        == 1
+    )
+
+
+def test_preview_counts_distinct_mentioned_entities():
+    a = _seed_experience()
+    b = _seed_experience()
+    e1 = _seed_entity()
+    e2 = _seed_entity()
+    _seed_mention(a, e1)
+    _seed_mention(b, e1)
+    _seed_mention(b, e2)
+
+    preview = retract_preview(VIEWER, [a, b])
+
+    assert preview["mentioned_entity_count"] == 2
+    assert preview["count"] == 2
