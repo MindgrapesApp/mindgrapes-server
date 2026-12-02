@@ -191,12 +191,18 @@ def handle_notification(
         }
 
     logger.info(
-        "consolidation: %s attempt=%s complete claims=%s skipped_self=%s queued=%s",
+        "consolidation: %s attempt=%s complete claims=%s skipped_self=%s queued=%s "
+        "surfaces_repaired=%s surfaces_dropped=%s surfaces_flagged=%s "
+        "claims_skipped_surface=%s",
         experience_id,
         attempts,
         acc["claims_inserted"],
         acc["claims_skipped_self"],
         acc["provisional_binds_queued"],
+        acc["surfaces_repaired"],
+        acc["surfaces_dropped"],
+        acc["surfaces_flagged"],
+        acc["claims_skipped_surface"],
     )
     return {
         "experience_id": experience_id,
