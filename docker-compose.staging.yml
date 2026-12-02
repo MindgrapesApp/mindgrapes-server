@@ -10,7 +10,7 @@
 #   project name : openbrain-staging
 #   pg volume    : pgdata_staging         (separate from live pgdata + dev pgdata_dev)
 #   db name      : openbrain_dev          (matches .env.dev wiring; data is RESTORED, not init'd)
-#   host ports   : 5434 / 8090            (no collision with live 5432/80/443 or dev 5433/8080)
+#   host ports   : 5434 / 8090            (no collision with live 5432/80/443 or dev 5435/8080)
 #   containers   : openbrain-staging-*
 #
 # Flow:

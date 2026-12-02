@@ -44,7 +44,7 @@ make dev-up                           # isolated dev stack: postgres + web + mcp
 
 - `http://localhost:8080/` → Django
 - `http://localhost:8080/mcp` → MCP server (401 gate when unauthenticated)
-- `127.0.0.1:5433` → dev Postgres (`openbrain_dev`)
+- `127.0.0.1:5435` → dev Postgres (`openbrain_dev`)
 
 The dev stack is fully isolated from any live deployment on the same machine
 (separate volumes, ports, project names — see `docs/deploy.md`). `make

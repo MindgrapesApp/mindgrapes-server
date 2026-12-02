@@ -79,7 +79,7 @@ Then:
 - `http://localhost:8080/healthz` → `ok` (Django liveness)
 - `http://localhost:8080/mcp` → the Python MCP server (401 auth gate when unauthenticated)
 - `http://localhost:8025/` → mailpit (catches enrollment emails in later slices)
-- `127.0.0.1:5433` → the dev Postgres (`openbrain_dev`)
+- `127.0.0.1:5435` → the dev Postgres (`openbrain_dev`)
 - `http://localhost:9100` → minio S3 API (attachment blobs, #42)
 - `http://localhost:9101` → minio console (`devminio` / `devminiopassword`)
 
@@ -109,7 +109,7 @@ whatever the live `.env` contains.
 | Postgres volume | `pgdata` | `pgdata_dev` |
 | Blob volume | `miniodata` | `miniodata_dev` |
 | DB name | `openbrain` | `openbrain_dev` |
-| Host ports | `5432`, `80`, `443`, `9000` | `5433`, `8080`, `8025`, `9100`, `9101` |
+| Host ports | `5432`, `80`, `443`, `9000` | `5435`, `8080`, `8025`, `9100`, `9101` |
 | Container names | `openbrain-*` | `openbrain-dev-*` |
 | Env file | `.env` | `.env.dev` |
 | `./backups` mount | yes (rw) | none |
