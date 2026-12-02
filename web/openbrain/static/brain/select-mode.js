@@ -1,4 +1,4 @@
-// ABOUTME: Search-page select mode for bulk retract (#117): owned-row ticks, the sticky bar, the modal.
+// ABOUTME: Select mode for bulk retract on Search (#117) and Recent (#124): ticks, sticky bar, modal.
 // ABOUTME: Selected ids live in a Set that survives Show more and clears on a new query or a retract.
 (function () {
   'use strict';
@@ -6,7 +6,8 @@
   var RETRACT_PATH = '/experiences/retract';
   var selected = new Set();
 
-  function results() { return document.getElementById('results'); }
+  // The page's one [data-select-scope] container: #results on Search, #feed on Recent.
+  function results() { return document.querySelector('[data-select-scope]'); }
 
   function boxes() {
     var r = results();
@@ -107,7 +108,9 @@
 
   document.body.addEventListener('htmx:afterSwap', function (e) {
     var target = e.detail.target;
-    if (!target || target.id !== 'results' || e.target !== target) return;
+    // Only a swap of the whole scope (Search's new query or Show more) resyncs;
+    // Recent's Load-more swaps an inner element and its fresh rows start unticked.
+    if (!target || target !== results() || e.target !== target) return;
     var source = e.detail.requestConfig && e.detail.requestConfig.elt;
     if (source && source.matches && source.matches('[data-testid="show-more"]')) {
       resyncAfterShowMore();
@@ -128,8 +131,13 @@
     if (r) {
       ids.forEach(function (id) {
         r.querySelectorAll('[data-result-id="' + CSS.escape(id) + '"]').forEach(function (row) {
+          var section = row.closest('section');
           row.remove();
           removed += 1;
+          // Recent's Timeline: drop a day header whose rows are all gone.
+          if (section && r.contains(section) && !section.querySelector('[data-result-id]')) {
+            section.remove();
+          }
         });
       });
       var count = r.querySelector('[data-results-count]');

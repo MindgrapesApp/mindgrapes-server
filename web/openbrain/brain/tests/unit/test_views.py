@@ -535,6 +535,67 @@ def _feed_page(rows=None, has_more=False, next_offset=1):
     }
 
 
+def _stub_recent_owned_and_other(monkeypatch, member, has_more=False):
+    owned = dict(_feed_row(), id=OWNED_ID, owner=str(member.pk))
+    other = dict(_feed_row(visibility="shared"), id=OTHER_ID, owner="someone-else")
+    monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
+    monkeypatch.setattr(
+        "openbrain.brain.views.get_recent_feed",
+        lambda *a, **k: _feed_page(rows=[owned, other], has_more=has_more),
+    )
+
+
+@pytest.mark.parametrize("view", ["", "?view=timeline"])
+def test_recent_checkbox_only_for_owned_rows(client, member, monkeypatch, view):
+    client.force_login(member)
+    _stub_recent_owned_and_other(monkeypatch, member)
+    body = client.get(RECENT_URL + view).content.decode()
+    assert body.count('data-testid="select-checkbox"') == 1
+    assert f'data-select-id="{OWNED_ID}"' in body
+    assert f'data-select-id="{OTHER_ID}"' not in body
+    assert f'data-result-id="{OWNED_ID}"' in body
+    assert f'data-result-id="{OTHER_ID}"' in body
+
+
+@pytest.mark.parametrize("view", ["", "?view=timeline"])
+def test_recent_select_mode_chrome_present(client, member, monkeypatch, view):
+    client.force_login(member)
+    _stub_recent_owned_and_other(monkeypatch, member)
+    body = client.get(RECENT_URL + view).content.decode()
+    assert "data-select-scope" in body
+    assert 'data-testid="select-toggle"' in body
+    assert 'data-testid="retract-bar"' in body
+    assert "X-CSRFToken" in body
+    assert 'id="modal-host"' in body
+    assert body.count('id="retract-status"') == 1
+    assert "brain/select-mode.js" in body
+
+
+def test_recent_select_mode_absent_when_empty(client, member, monkeypatch):
+    client.force_login(member)
+    monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
+    monkeypatch.setattr(
+        "openbrain.brain.views.get_recent_feed", lambda *a, **k: _feed_page(rows=[])
+    )
+    body = client.get(RECENT_URL).content.decode()
+    assert 'data-testid="select-toggle"' not in body
+    assert 'data-testid="retract-bar"' not in body
+
+
+@pytest.mark.parametrize("view", ["", "&view=timeline"])
+def test_recent_load_more_page_carries_checkboxes(client, member, monkeypatch, view):
+    # Load-more appends rows outside a full render; they still need checkboxes
+    # (so viewer must reach the partial) but must not repeat the bar or toggle.
+    client.force_login(member)
+    _stub_recent_owned_and_other(monkeypatch, member)
+    body = client.get(
+        RECENT_URL + "?offset=20" + view, HTTP_HX_REQUEST="true"
+    ).content.decode()
+    assert f'data-select-id="{OWNED_ID}"' in body
+    assert 'data-testid="retract-bar"' not in body
+    assert 'data-testid="select-toggle"' not in body
+
+
 def test_recent_requires_login(client):
     assert client.get(RECENT_URL).status_code == 302
 

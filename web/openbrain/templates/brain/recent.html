@@ -2,7 +2,10 @@
 {% load static %}
 {% block title %}Recent — Mind Grapes{% endblock %}
 {% block main_column %}is-10{% endblock %}
+{# CSRF on every htmx write (bulk retract, #124) for this page. #}
+{% block body_attrs %} hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'{% endblock %}
 {% block extra_head %}
+  <link rel="stylesheet" href="{% static 'brain/select-mode.css' %}">
   {% comment %}Drive Bulma's button spinner from htmx's request state on the Load-more
      button (hx-indicator). Bulma defines the spinAround keyframe already.{% endcomment %}
   <style>
@@ -45,23 +48,41 @@
       <p>Capture a thought through Claude (or any connected AI) and it will show
       up here — your most recent captures, newest first.</p>
     </div>
-  {% elif view == 'timeline' %}
-    <div id="feed-list">
-      {% include "brain/_timeline.html" %}
-    </div>
   {% else %}
-    <ol class="feed" id="feed-list" aria-label="Recent captures, newest first">
-      {% include "brain/_feed_page.html" %}
-    </ol>
+    {% comment %}Select mode (#124): the same toggle, checkboxes and retract bar as
+       Search; select-mode.js finds this container by data-select-scope.{% endcomment %}
+    <div id="retract-status" aria-live="polite"></div>
+    <div id="feed" data-select-scope>
+      <div class="is-flex is-justify-content-flex-end mb-3">
+        <button type="button" class="button is-small select-toggle" data-testid="select-toggle"
+                aria-pressed="false">Select</button>
+      </div>
+      {% if view == 'timeline' %}
+        <div id="feed-list">
+          {% include "brain/_timeline.html" %}
+        </div>
+      {% else %}
+        <ol class="feed" id="feed-list" aria-label="Recent captures, newest first">
+          {% include "brain/_feed_page.html" %}
+        </ol>
+      {% endif %}
+      {% include "brain/_retract_bar.html" %}
+    </div>
+    <div id="modal-host"></div>
   {% endif %}
 {% endblock %}
 {% block extra_body %}
   <script src="{% static 'vendor/htmx.min.js' %}"></script>
+  <script src="{% static 'brain/select-mode.js' %}"></script>
   <script>
     // After a Load-more swap, move focus to the new Load-more button (or, on the
     // last page, the last row's link) so keyboard / screen-reader users aren't
     // dropped to <body>. Mirrors the search page's afterSwap focus handling.
-    document.body.addEventListener('htmx:afterSwap', function () {
+    document.body.addEventListener('htmx:afterSwap', function (e) {
+      // Only Load-more swaps move focus; the retract modal and status swaps
+      // must not yank focus down to the Load-more button.
+      var swapped = e.detail.target && e.detail.target.id;
+      if (swapped !== 'feed-more-li' && swapped !== 'feed-more-wrap') return;
       var list = document.getElementById('feed-list');
       if (!list) return;
       var target = document.getElementById('feed-more');

@@ -5,25 +5,14 @@
 {# CSRF on every htmx write (bulk retract) for this page. #}
 {% block body_attrs %} hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'{% endblock %}
 {% block extra_head %}
+  <link rel="stylesheet" href="{% static 'brain/select-mode.css' %}">
   <style>
-    /* Select mode (#117): checkboxes and the retract bar exist in the markup but
-       stay hidden until #results carries .is-selecting. */
+    /* Select mode (#117): shared checkbox and retract-bar rules live in
+       brain/select-mode.css, keyed on #results' data-select-scope. */
     .results-head { display: flex; align-items: center; justify-content: space-between;
                     gap: 0.75rem; margin-bottom: 1.5rem; }
     .result-row { display: flex; align-items: flex-start; gap: 0.5rem; }
-    .select-checkbox { display: none; align-items: center; justify-content: center;
-                       min-height: 44px; min-width: 44px; margin: -0.5rem 0 -0.5rem -0.5rem;
-                       cursor: pointer; flex: none; }
-    .select-checkbox input { width: 1.25rem; height: 1.25rem; cursor: pointer; }
-    #results.is-selecting .select-checkbox { display: inline-flex; }
-    .retract-bar { display: none; position: sticky; bottom: 0; z-index: 10;
-                   align-items: center; justify-content: space-between; gap: 0.75rem;
-                   padding: 0.5rem 0.75rem; background: var(--bulma-scheme-main);
-                   border-top: 1px solid var(--bulma-border); }
-    #results.is-selecting .retract-bar { display: flex; }
-    .retract-bar .buttons { margin-bottom: 0; flex-wrap: nowrap; }
-    .retract-bar .button { margin-bottom: 0; }
-    .retract-bar .button, .select-toggle, .show-more { min-height: 44px; min-width: 44px; }
+    .show-more { min-height: 44px; min-width: 44px; }
     @media (max-width: 480px) {
       /* Entity chips are links; base.html only lifts .tag.is-medium, not plain a.tag. */
       #results .tags a.tag { height: auto; min-height: 44px; }
@@ -55,7 +44,7 @@
   </form>
 
   <div id="retract-status" aria-live="polite"></div>
-  <div id="results" aria-live="polite">
+  <div id="results" data-select-scope aria-live="polite">
     {% include "brain/_results.html" %}
   </div>
   <div id="modal-host"></div>

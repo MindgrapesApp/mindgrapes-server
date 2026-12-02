@@ -1,4 +1,4 @@
-# ABOUTME: Playwright e2e for bulk retract from the Search page (#117), at a 390x844 phone viewport.
+# ABOUTME: Playwright e2e for bulk retract from Search (#117) and Recent (#124), at a 390x844 phone viewport.
 # ABOUTME: Runs against the dev Postgres via an in-process live server; seeds and cleans its own rows.
 """Run with the dev stack up (see `make dev-test-e2e`):
 
@@ -109,9 +109,9 @@ def _box(page, eid):
     return page.locator(f'input[data-select-id="{eid}"]')
 
 
-def _enter_select(page):
+def _enter_select(page, scope="#results"):
     page.get_by_test_id("select-toggle").click()
-    expect(page.locator("#results")).to_have_class(re.compile(r"\bis-selecting\b"))
+    expect(page.locator(scope)).to_have_class(re.compile(r"\bis-selecting\b"))
 
 
 def test_harness_uses_dev_database(brain_live_server, phone):
@@ -233,3 +233,49 @@ def test_tap_targets_44px(phone, member):
     for target in targets:
         box = target.bounding_box()
         assert box is not None and box["height"] >= 44, box
+
+
+@pytest.mark.parametrize("view", ["list", "timeline"])
+def test_recent_bulk_retract_two_of_three(phone, member, view):
+    a, b, c = member.seed(3)
+    phone.goto(f"/recent?view={view}")
+    _enter_select(phone, "#feed")
+    _box(phone, a).check()
+    _box(phone, b).check()
+    phone.get_by_test_id("retract-open").click()
+    expect(phone.get_by_test_id("retract-modal")).to_be_visible()
+    phone.locator("#retract-confirm").click()
+
+    expect(_row(phone, a)).to_have_count(0)
+    expect(_row(phone, b)).to_have_count(0)
+    expect(_row(phone, c)).to_have_count(1)
+    expect(phone.get_by_test_id("retract-bar")).to_be_hidden()
+    assert bf.is_retracted(a) and bf.is_retracted(b)
+    assert not bf.is_retracted(c)
+
+
+def test_recent_no_checkbox_on_unowned_shared_row(phone, member):
+    (theirs,) = member.seed(1, owner=f"e2e-other-{member.token}", visibility="shared")
+    (mine,) = member.seed(1)
+    phone.goto("/recent")
+    _enter_select(phone, "#feed")
+    expect(_row(phone, theirs)).to_have_count(1)
+    expect(_row(phone, mine).get_by_test_id("select-checkbox")).to_be_visible()
+    expect(_row(phone, theirs).get_by_test_id("select-checkbox")).to_have_count(0)
+
+
+def test_recent_selection_survives_load_more(phone, member):
+    older, newest = member.seed(2)
+    phone.goto("/recent?limit=1")
+    _enter_select(phone, "#feed")
+    _box(phone, newest).check()
+
+    with phone.expect_response(lambda r: "offset=" in r.url):
+        phone.locator("#feed-more").click()
+
+    expect(_box(phone, older)).to_be_visible()
+    expect(_box(phone, newest)).to_be_checked()
+    expect(_box(phone, older)).not_to_be_checked()
+    expect(phone.get_by_test_id("retract-bar")).to_have_attribute(
+        "data-selected-count", "1"
+    )

@@ -110,7 +110,9 @@ def recent_feed(request):
     )
     offset = max(0, _int_param(request, "offset", 0))
     view = "timeline" if request.GET.get("view") == "timeline" else "list"
-    page = get_recent_feed(viewer_id(request), limit, offset)
+    viewer = viewer_id(request)
+    page = get_recent_feed(viewer, limit, offset)
+    page["viewer"] = viewer
     page["feed_limit"] = limit
     page["view"] = view
     if view == "timeline":
