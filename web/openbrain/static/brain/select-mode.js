@@ -134,8 +134,12 @@
           var section = row.closest('section');
           row.remove();
           removed += 1;
-          // Recent's Timeline: drop a day header whose rows are all gone.
-          if (section && r.contains(section) && !section.querySelector('[data-result-id]')) {
+          // Recent's Timeline: drop a day header whose rows are all gone, except
+          // the last one, which the next Load-more may continue (cont) into.
+          var sections = r.querySelectorAll('section');
+          var last = sections[sections.length - 1];
+          if (section && section !== last && r.contains(section) &&
+              !section.querySelector('[data-result-id]')) {
             section.remove();
           }
         });

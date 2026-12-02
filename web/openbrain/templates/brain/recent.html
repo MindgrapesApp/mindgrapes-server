@@ -75,6 +75,23 @@
   <script src="{% static 'vendor/htmx.min.js' %}"></script>
   <script src="{% static 'brain/select-mode.js' %}"></script>
   <script>
+    // The feed pages by offset over live rows, so each retract (#124) shifts
+    // the unseen rows up. Pull the pending Load-more offset back by the number
+    // retracted since that button was rendered, or those rows would be skipped.
+    (function () {
+      var retracted = 0;
+      document.body.addEventListener('brain:retracted', function (e) {
+        retracted += ((e.detail && e.detail.ids) || []).length;
+      });
+      document.body.addEventListener('htmx:configRequest', function (e) {
+        if (e.detail.elt.id !== 'feed-more' || !retracted) return;
+        e.detail.path = e.detail.path.replace(/([?&]offset=)(\d+)/, function (m, key, n) {
+          return key + Math.max(0, parseInt(n, 10) - retracted);
+        });
+        retracted = 0;
+      });
+    })();
+
     // After a Load-more swap, move focus to the new Load-more button (or, on the
     // last page, the last row's link) so keyboard / screen-reader users aren't
     // dropped to <body>. Mirrors the search page's afterSwap focus handling.

@@ -274,8 +274,34 @@ def test_recent_selection_survives_load_more(phone, member):
         phone.locator("#feed-more").click()
 
     expect(_box(phone, older)).to_be_visible()
+    # Load-more focus handling still runs after the select-mode changes: focus
+    # lands on the next Load-more button, or on a row link on the last page.
+    phone.wait_for_function(
+        "() => document.activeElement.id === 'feed-more'"
+        " || !!document.activeElement.closest('#feed-list li.box')"
+    )
     expect(_box(phone, newest)).to_be_checked()
     expect(_box(phone, older)).not_to_be_checked()
     expect(phone.get_by_test_id("retract-bar")).to_have_attribute(
         "data-selected-count", "1"
     )
+
+
+@pytest.mark.parametrize("view", ["list", "timeline"])
+def test_recent_load_more_after_retract_skips_nothing(phone, member, view):
+    # Retracting loaded rows shrinks the live feed; the next Load-more must not
+    # skip the rows that slid up into the retracted rows' offsets.
+    third, second, first = member.seed(3)
+    phone.goto(f"/recent?view={view}&limit=2")
+    _enter_select(phone, "#feed")
+    _box(phone, first).check()
+    _box(phone, second).check()
+    phone.get_by_test_id("retract-open").click()
+    phone.locator("#retract-confirm").click()
+    expect(_row(phone, first)).to_have_count(0)
+
+    with phone.expect_response(lambda r: "offset=" in r.url):
+        phone.locator("#feed-more").click()
+
+    expect(_row(phone, third)).to_have_count(1)
+    expect(_row(phone, third)).to_be_visible()
