@@ -236,9 +236,9 @@ def test_capture_result_provisional_defaults_false_and_needs_disambiguation_opti
     )
 
     # provisional defaults False so a non-borderline participant needn't set it.
-    assert ExtractedEntity(surface="x", entity_id="e", action="created").provisional is (
-        False
-    )
+    assert ExtractedEntity(
+        surface="x", entity_id="e", action="created"
+    ).provisional is (False)
 
     # needs_disambiguation is omittable and drops from output when absent.
     bare = CaptureThoughtResult(

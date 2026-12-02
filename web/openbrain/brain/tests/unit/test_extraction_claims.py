@@ -62,9 +62,7 @@ def test_parse_claims_rejects_unknown_kind():
 
 def test_parse_claims_accepts_animal_kind():
     # #57: pets/animals are a first-class entity kind, not forced into 'concept'.
-    claims = parse_claims(
-        {"claims": [_claim(subject="Roger", subject_kind="animal")]}
-    )
+    claims = parse_claims({"claims": [_claim(subject="Roger", subject_kind="animal")]})
     assert claims[0]["subject_kind"] == "animal"
 
 

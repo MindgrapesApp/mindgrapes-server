@@ -69,11 +69,15 @@ def register_image_tools(mcp) -> None:
         ] = None,
         occurred_at: Annotated[
             str | None,
-            Field(description="ISO 8601 time the photo was taken; EXIF is the fallback."),
+            Field(
+                description="ISO 8601 time the photo was taken; EXIF is the fallback."
+            ),
         ] = None,
         location: Annotated[
             schemas.LocationInput | None,
-            Field(description="{lat,lng,label,accuracy_m,source}; params beat EXIF GPS."),
+            Field(
+                description="{lat,lng,label,accuracy_m,source}; params beat EXIF GPS."
+            ),
         ] = None,
         event: Annotated[
             str | None,

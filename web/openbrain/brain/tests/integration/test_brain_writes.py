@@ -267,7 +267,9 @@ def test_supersede_carries_a_set_source_kind_through_unchanged():
         == "imported"
     )
     assert (
-        _scalar("select source_ref from brain.experiences where id = %s::uuid", [new_id])
+        _scalar(
+            "select source_ref from brain.experiences where id = %s::uuid", [new_id]
+        )
         == "https://example.test/article"
     )
 

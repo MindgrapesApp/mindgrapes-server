@@ -68,7 +68,9 @@ def test_revoke_refresh_family_revokes_every_token_in_the_family():
 
     assert count == 2
     in_family = OAuthToken.objects.filter(family_id=family)
-    assert all(t.refresh_token_revoked_at and t.access_token_revoked_at for t in in_family)
+    assert all(
+        t.refresh_token_revoked_at and t.access_token_revoked_at for t in in_family
+    )
     other = OAuthToken.objects.exclude(family_id=family).get()
     assert other.refresh_token_revoked_at == 0
 

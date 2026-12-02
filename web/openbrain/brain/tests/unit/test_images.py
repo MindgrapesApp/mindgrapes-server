@@ -151,8 +151,9 @@ def test_exif_gps_promoted_from_image():
     assert 12.0 < result.exif_lng < 13.0
 
 
-def _jpeg_with_exif(source: Image.Image, *, orientation=None, original=None,
-                    offset=None, plain=None) -> bytes:
+def _jpeg_with_exif(
+    source: Image.Image, *, orientation=None, original=None, offset=None, plain=None
+) -> bytes:
     # DateTimeOriginal/OffsetTimeOriginal live in the Exif sub-IFD (0x8769);
     # Orientation and DateTime live in IFD0. Write each where a camera writes it.
     exif = source.getexif()

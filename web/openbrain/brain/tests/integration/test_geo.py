@@ -138,9 +138,7 @@ def test_capture_persists_promoted_latlng():
     )
     eid = result["experience_id"]
     with connection.cursor() as cur:
-        cur.execute(
-            "select lat, lng from brain.experiences where id = %s::uuid", [eid]
-        )
+        cur.execute("select lat, lng from brain.experiences where id = %s::uuid", [eid])
         lat, lng = cur.fetchone()
     assert round(lat, 4) == 41.9028
     assert round(lng, 4) == 12.4964

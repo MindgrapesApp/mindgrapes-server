@@ -143,8 +143,11 @@ def _attachment_block(cursor, experience_id: str) -> dict | None:
         return None
     row = rows[0]
     store = blobstore_mod.get_blobstore()
-    logger.info("presign attachment experience=%s object_key=%s", experience_id,
-                row["object_key"])
+    logger.info(
+        "presign attachment experience=%s object_key=%s",
+        experience_id,
+        row["object_key"],
+    )
     return {
         "presigned_url": store.presign(row["object_key"]),
         "mime": row["mime"],

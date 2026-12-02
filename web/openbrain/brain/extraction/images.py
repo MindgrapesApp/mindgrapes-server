@@ -197,7 +197,9 @@ def process_image(raw: bytes) -> ProcessedImage:
     optimization invariant. Returns everything the blobs/attachments rows need.
     """
     if not raw:
-        raise ImageDecodeError(f"empty image bytes; accepted formats: {ACCEPTED_FORMATS}")
+        raise ImageDecodeError(
+            f"empty image bytes; accepted formats: {ACCEPTED_FORMATS}"
+        )
 
     img = _decode(raw)
     src_w, src_h = img.width, img.height

@@ -81,6 +81,7 @@ def recommend_action(trgm_score: float) -> str:
         return "disambiguate"
     return "create"
 
+
 _PERSON = "person"
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
 _WHITESPACE = re.compile(r"\s+")

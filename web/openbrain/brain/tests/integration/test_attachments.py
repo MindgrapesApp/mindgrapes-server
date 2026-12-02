@@ -34,6 +34,7 @@ pytestmark = [
 
 VIEWER = "att-itest-viewer"
 
+
 def _embed(text):
     # Content-addressed one-hot so distinct content is orthogonal (cosine 0 =>
     # supersede) while identical content collides (cosine 1 => in-place). A flat
@@ -79,7 +80,9 @@ def _capture(**overrides):
     return image_captures.capture_image(**params)
 
 
-@override_settings(BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_attachments._embed")
+@override_settings(
+    BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_attachments._embed"
+)
 def test_capture_writes_experience_blob_and_attachment():
     result = _capture()
     eid = result["experience_id"]
@@ -98,7 +101,9 @@ def test_capture_writes_experience_blob_and_attachment():
     assert rows[0][1] == "image/webp"
 
 
-@override_settings(BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_attachments._embed")
+@override_settings(
+    BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_attachments._embed"
+)
 def test_get_experience_returns_attachment_block():
     eid = _capture()["experience_id"]
     detail = reads.get_experience_detail(VIEWER, eid)
@@ -108,14 +113,18 @@ def test_get_experience_returns_attachment_block():
     assert block["presigned_url"]
 
 
-@override_settings(BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_attachments._embed")
+@override_settings(
+    BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_attachments._embed"
+)
 def test_denied_viewer_gets_no_attachment_and_no_presign():
     eid = _capture(visibility="private")["experience_id"]
     # A different viewer cannot read a private row — identical-404, no presign.
     assert reads.get_experience_detail("someone-else", eid) is None
 
 
-@override_settings(BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_attachments._embed")
+@override_settings(
+    BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_attachments._embed"
+)
 def test_same_bytes_dedup_one_blob_two_attachments_and_blob_survives_delete():
     same = _png_b64(color=(7, 7, 7))
     first = _capture(image_base64=same, description="first caption")["experience_id"]
@@ -145,7 +154,9 @@ def test_same_bytes_dedup_one_blob_two_attachments_and_blob_survives_delete():
     assert store.head(object_key) is not None
 
 
-@override_settings(BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_attachments._embed")
+@override_settings(
+    BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_attachments._embed"
+)
 def test_supersede_caption_carries_attachment_forward():
     eid = _capture(description="whiteboard sketch of the schema")["experience_id"]
     result = edits.edit_experience(
@@ -159,7 +170,9 @@ def test_supersede_caption_carries_attachment_forward():
     assert detail["attachment"] is not None  # the live row still shows the image
 
 
-@override_settings(BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_attachments._embed")
+@override_settings(
+    BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_attachments._embed"
+)
 def test_event_and_place_linked_as_entities():
     eid = _capture(
         event="Rome anniversary trip",
@@ -178,7 +191,9 @@ def test_event_and_place_linked_as_entities():
     assert "place" in kinds
 
 
-@override_settings(BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_attachments._embed")
+@override_settings(
+    BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_attachments._embed"
+)
 def test_orphan_blob_detected_by_reconciliation():
     # Simulate a post-put/pre-commit crash: object in the store, no blob row.
     store = blobstore.get_blobstore()

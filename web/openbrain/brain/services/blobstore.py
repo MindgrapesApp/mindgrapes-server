@@ -57,7 +57,9 @@ _MEMORY_STORE: dict[tuple[str, str], dict] = {}
 class MemoryBlobstore:
     bucket: str
 
-    def put(self, key: str, data: bytes, mime: str, *, sha256: str | None = None) -> None:
+    def put(
+        self, key: str, data: bytes, mime: str, *, sha256: str | None = None
+    ) -> None:
         import hashlib
 
         actual = hashlib.sha256(data).hexdigest()
@@ -97,8 +99,9 @@ class MemoryBlobstore:
 
 
 class S3Blobstore:
-    def __init__(self, *, endpoint, bucket, access_key, secret_key, region,
-                 public_endpoint=""):
+    def __init__(
+        self, *, endpoint, bucket, access_key, secret_key, region, public_endpoint=""
+    ):
         # Lazy import so the module loads (and the memory backend works) even if
         # boto3 isn't installed in a given environment.
         import boto3
@@ -110,9 +113,7 @@ class S3Blobstore:
         # SigV2, which minio is deprecating and which put_object's ChecksumSHA256
         # needs anyway. SigV4 signs the Host header — the reason presigning has to
         # happen against the public endpoint.
-        config = Config(
-            signature_version="s3v4", s3={"addressing_style": "path"}
-        )
+        config = Config(signature_version="s3v4", s3={"addressing_style": "path"})
         creds = {
             "aws_access_key_id": access_key or None,
             "aws_secret_access_key": secret_key or None,
@@ -130,7 +131,9 @@ class S3Blobstore:
         else:
             self._presign_client = self._client
 
-    def put(self, key: str, data: bytes, mime: str, *, sha256: str | None = None) -> None:
+    def put(
+        self, key: str, data: bytes, mime: str, *, sha256: str | None = None
+    ) -> None:
         kwargs = {
             "Bucket": self.bucket,
             "Key": key,

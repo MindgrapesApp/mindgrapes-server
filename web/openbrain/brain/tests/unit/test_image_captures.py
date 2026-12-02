@@ -147,8 +147,11 @@ def test_requires_exactly_one_intake(wired):
 
 
 def test_image_bytes_intake_stores_a_blob_and_embeds_the_description(wired):
-    result = _call(image_base64=None, image_bytes=_png_bytes(),
-                   description="A photo of the whiteboard")
+    result = _call(
+        image_base64=None,
+        image_bytes=_png_bytes(),
+        description="A photo of the whiteboard",
+    )
     assert wired["content"] == "A photo of the whiteboard"
     assert wired["source_ref"].startswith("attachment:")
     store = blobstore.MemoryBlobstore(bucket="test-bucket")

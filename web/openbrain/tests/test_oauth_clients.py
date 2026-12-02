@@ -137,7 +137,10 @@ def test_revoke_do_htmx_revokes_and_announces_via_aria_live():
     assert b"aria-live" in res.content
     assert b"Disconnected" in res.content
     # The token is dead and its family can't renew.
-    assert OAuthToken.objects.get(user=user, client_id="mine").refresh_token_revoked_at != 0
+    assert (
+        OAuthToken.objects.get(user=user, client_id="mine").refresh_token_revoked_at
+        != 0
+    )
 
 
 def test_revoke_do_without_htmx_redirects_to_the_list():
@@ -149,7 +152,10 @@ def test_revoke_do_without_htmx_redirects_to_the_list():
 
     assert res.status_code == 302
     assert res["Location"] == CLIENTS_URL
-    assert OAuthToken.objects.get(user=user, client_id="mine").refresh_token_revoked_at != 0
+    assert (
+        OAuthToken.objects.get(user=user, client_id="mine").refresh_token_revoked_at
+        != 0
+    )
 
 
 def test_revoke_do_does_not_leak_another_users_client_name():

@@ -72,7 +72,7 @@ CLAIM_SYSTEM_PROMPT = "\n".join(
         "- Never invent a fact the source does not support. Empty claims array is a valid output.",
         '- The note is written by the user in the first person. Do NOT emit claims whose subject or object is the user themselves ("I", "me", "my", "myself", "the user", or plural "we"/"us"/"our"). A self-only fact ("I prefer fish shell") is out of scope for now — skip it. Still extract claims about OTHER people and things mentioned ("I met Jim" yields facts about Jim, not about "I").',
         "",
-        'Entity-kind rules:',
+        "Entity-kind rules:",
         '- "animal": a specific named animal or pet ("Roger the dog", "the cat Mochi"). Use it for the animal itself, not for the species as a concept.',
         "",
         "Atomization rules:",

@@ -38,7 +38,19 @@ _SELECT_COLS = [
 
 
 def _row(owner="alice", visibility="private", metadata='{"k": 1}', content="old"):
-    return (ID, content, metadata, None, "note", None, owner, "acct", visibility, None, None)
+    return (
+        ID,
+        content,
+        metadata,
+        None,
+        "note",
+        None,
+        owner,
+        "acct",
+        visibility,
+        None,
+        None,
+    )
 
 
 def _patch(monkeypatch, cursor, embedding=None):

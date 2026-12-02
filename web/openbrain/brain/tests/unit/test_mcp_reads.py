@@ -88,7 +88,9 @@ def test_aggregate_stats_counts_and_date_range():
     newest = datetime(2026, 6, 20, tzinfo=UTC)
     oldest = datetime(2026, 1, 1, tzinfo=UTC)
     rows = [  # ordered captured_at desc, as the SQL returns them
-        _row({"type": "observation", "topics": ["x", "y"], "people": ["Grace"]}, newest),
+        _row(
+            {"type": "observation", "topics": ["x", "y"], "people": ["Grace"]}, newest
+        ),
         _row(
             {"type": "observation", "topics": ["x"], "people": ["Grace", "Bea"]},
             oldest,
