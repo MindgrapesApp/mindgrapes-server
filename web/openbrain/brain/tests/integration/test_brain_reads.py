@@ -148,3 +148,25 @@ def test_search_rows_include_owner():
 
     hit = next(r for r in results if r["id"] == eid)
     assert hit["owner"] == "itest-viewer"
+
+
+@pytest.mark.usefixtures("brain_write_txn")
+@override_settings(
+    BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_brain_reads._zero_embed"
+)
+def test_search_results_stay_in_fused_rank_order():
+    # Same embedding everywhere, so lexical density decides the ranking; the
+    # outer join must not reorder what match_brain_hybrid ranked.
+    seeded = {
+        _seed_experience(
+            owner="itest-order", content=" ".join(["flarbnoz"] * n) + " tail"
+        )
+        for n in range(1, 7)
+    }
+
+    results = search_experiences("itest-order", "flarbnoz", 10)
+
+    mine = [r for r in results if r["id"] in seeded]
+    assert len(mine) == 6
+    keys = [(r["fused_score"], r["vec_score"], r["lex_score"]) for r in results]
+    assert keys == sorted(keys, reverse=True)

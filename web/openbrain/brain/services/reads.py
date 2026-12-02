@@ -418,6 +418,7 @@ _SEARCH_SQL = """
            x.owner
       from hits h
       join brain.experiences x on x.id = h.id
+     order by h.fused_score desc, h.vec_score desc, h.lex_score desc, h.id
 """
 
 
