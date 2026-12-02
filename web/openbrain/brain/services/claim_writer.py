@@ -170,6 +170,8 @@ def new_accumulator() -> dict:
         "surfaces_dropped": 0,
         "surfaces_flagged": 0,
         "claims_skipped_surface": 0,
+        "open_loops_detected": 0,
+        "spacy_ms": 0,
     }
 
 
@@ -194,6 +196,8 @@ def _review_surface(
             type(err).__name__,
         )
         return None
+    if verdict.reason == "open_loop_shape":
+        acc["open_loops_detected"] += 1
     if verdict.flagged:
         acc["surfaces_flagged"] += 1
         _logger.info(
@@ -294,19 +298,21 @@ def _review_claim_surfaces(
 
     Both entity surfaces are reviewed before either is bound, so a dropped object
     cannot leave a freshly minted subject behind. Concept and literal objects are
-    not reviewed, and an object the capture already bound is trusted as-is.
+    not reviewed, and a subject or object the capture already bound is trusted
+    as-is. A repaired surface is then looked up in the bindings under its new name.
     """
     subject_name, object_name = claim["subject"], claim["object"]
     if review_surface is None:
         return subject_name, object_name
     skip = False
-    verdict = _review_surface(
-        review_surface, experience_id, subject_name, claim["subject_kind"], acc
-    )
-    if verdict is not None:
-        skip = verdict.action == "drop"
-        if verdict.action == "repair":
-            subject_name = verdict.surface
+    if not (bindings and lookup_binding(bindings, subject_name, claim["subject_kind"])):
+        verdict = _review_surface(
+            review_surface, experience_id, subject_name, claim["subject_kind"], acc
+        )
+        if verdict is not None:
+            skip = verdict.action == "drop"
+            if verdict.action == "repair":
+                subject_name = verdict.surface
     if claim["object_kind"] != "concept" and not (
         bindings and lookup_binding(bindings, object_name, claim["object_kind"])
     ):

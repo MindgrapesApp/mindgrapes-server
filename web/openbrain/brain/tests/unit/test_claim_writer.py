@@ -208,6 +208,8 @@ def test_new_accumulator_shape():
         "surfaces_dropped": 0,
         "surfaces_flagged": 0,
         "claims_skipped_surface": 0,
+        "open_loops_detected": 0,
+        "spacy_ms": 0,
     }
 
 
@@ -371,3 +373,70 @@ def test_no_reviewer_is_unchanged_behavior(writer):
     assert [b[0] for b in writer] == ["B", "Initech"]
     assert acc["surfaces_repaired"] == acc["surfaces_dropped"] == 0
     assert acc["surfaces_flagged"] == acc["claims_skipped_surface"] == 0
+
+
+class _RecordingCursor:
+    claim_params = None
+
+    def execute(self, sql, params=None):
+        if params and len(params) == 6:
+            self.claim_params = params
+
+
+def test_capture_bound_subject_skips_review(writer):
+    index = build_binding_index([_binding("e1", "B")])
+    seen = []
+
+    def review(name, kind):
+        seen.append(name)
+        if name == "B":
+            return Verdict("drop", name, "no_proper_noun")
+        return Verdict("keep", name, "ok")
+
+    acc = _write(_claim("org"), review, index)
+
+    assert seen == ["Initech"]
+    assert acc["claims_inserted"] == 1
+    assert acc["claims_skipped_surface"] == 0
+
+
+def test_capture_bound_object_skips_review(writer):
+    index = build_binding_index([_binding("o1", "Initech", kind="org")])
+    seen = []
+
+    def review(name, kind):
+        seen.append(name)
+        return Verdict("keep", name, "ok")
+
+    acc = _write(_claim("org"), review, index)
+
+    assert seen == ["B"]
+    assert acc["claims_inserted"] == 1
+
+
+def test_repaired_object_is_bound_under_the_repaired_name(writer):
+    index = build_binding_index([_binding("o1", "Acme", kind="org")])
+    claim = _claim("org") | {"object": "visit Acme"}
+
+    def review(name, kind):
+        if name == "visit Acme":
+            return Verdict("repair", "Acme", "open_loop_shape")
+        return Verdict("keep", name, "ok")
+
+    cursor = _RecordingCursor()
+    claim_writer.write_claim_for_experience(
+        cursor, "exp-1", None, claim, "test", new_accumulator(), index, review
+    )
+
+    assert cursor.claim_params[3] == "o1"
+
+
+def test_open_loop_shape_verdicts_are_counted_for_any_action(writer):
+    def review(name, kind):
+        if name == "B":
+            return Verdict("repair", "Bee", "open_loop_shape")
+        return Verdict("keep", name, "open_loop_shape", flagged=True)
+
+    acc = _write(_claim(), review)
+
+    assert acc["open_loops_detected"] == 2

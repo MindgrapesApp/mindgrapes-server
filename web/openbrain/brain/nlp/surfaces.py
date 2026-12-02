@@ -31,8 +31,20 @@ class Verdict:
     flagged: bool = False
 
 
+_NON_PROPER_POS = {"VERB", "AUX", "ADP", "PART", "DET", "SCONJ", "CCONJ", "PRON"}
+
+
 def _is_proper(tok: Tok) -> bool:
-    return tok.pos == "PROPN" or tok.ent_type == KNOWN
+    if tok.pos == "PROPN":
+        return True
+    return tok.ent_type == KNOWN and tok.pos not in _NON_PROPER_POS
+
+
+def _has_label(tok: Tok, kind: str) -> bool:
+    if tok.ent_type == KNOWN:
+        return True
+    labels = KIND_LABELS.get(kind)
+    return bool(tok.ent_type) and (labels is None or tok.ent_type in labels)
 
 
 def _open_loop_shape(inside: list[Tok]) -> bool:
@@ -41,6 +53,13 @@ def _open_loop_shape(inside: list[Tok]) -> bool:
     if inside[0].pos == "VERB":
         return True
     return len(inside) > 1 and inside[0].pos == "AUX" and inside[1].pos == "VERB"
+
+
+def _labelled_first(tok: Tok, kind: str) -> bool:
+    # A NER label compatible with the kind marks a real entity. KNOWN alone does
+    # not: a known junk entity ("reconnect with Dana") is KNOWN on every token, so
+    # a KNOWN first word only skips the rule when there is no proper run to repair.
+    return _has_label(tok, kind) and tok.ent_type != KNOWN
 
 
 def _longest_proper_run(inside: list[Tok]) -> list[Tok]:
@@ -57,42 +76,49 @@ def _longest_proper_run(inside: list[Tok]) -> list[Tok]:
 
 
 def _supported(inside: list[Tok], kind: str) -> bool:
-    labels = KIND_LABELS.get(kind)
-    for tok in inside:
-        if tok.ent_type == KNOWN:
-            return True
-        if tok.ent_type and (labels is None or tok.ent_type in labels):
-            return True
-    return False
+    return any(_has_label(tok, kind) for tok in inside)
 
 
-def _locate(tokens: list[Tok], text: str, surface: str) -> tuple[int, int] | None:
+def _locate(
+    tokens: list[Tok], text: str, surface: str, kind: str
+) -> tuple[int, int] | None:
     if not surface:
         return None
     starts = {t.start for t in tokens}
     ends = {t.end for t in tokens}
-    for m in re.finditer(re.escape(surface), text, re.IGNORECASE):
-        if m.start() in starts and m.end() in ends:
-            return m.start(), m.end()
-    return None
+    aligned = [
+        (m.start(), m.end())
+        for m in re.finditer(re.escape(surface), text, re.IGNORECASE)
+        if m.start() in starts and m.end() in ends
+    ]
+    for begin, end in aligned:
+        inside = [t for t in tokens if t.start >= begin and t.end <= end]
+        if any(_is_proper(t) or _has_label(t, kind) for t in inside):
+            return begin, end
+    return aligned[0] if aligned else None
 
 
 def review(tokens: list[Tok], text: str, surface: str, kind: str) -> Verdict:
     if kind not in REVIEWED_KINDS:
         return Verdict("keep", surface, "kind_not_reviewed")
-    span = _locate(tokens, text, surface)
+    span = _locate(tokens, text, surface, kind)
     if span is None:
         return Verdict("keep", surface, "surface_not_found")
     begin, end = span
     inside = [t for t in tokens if t.start >= begin and t.end <= end]
 
-    if _open_loop_shape(inside):
+    if _open_loop_shape(inside) and not _labelled_first(inside[0], kind):
         run = _longest_proper_run(inside)
-        if not run:
-            return Verdict("drop", surface, "open_loop_shape")
-        return Verdict("repair", text[run[0].start : run[-1].end], "open_loop_shape")
+        if run:
+            return Verdict(
+                "repair", text[run[0].start : run[-1].end], "open_loop_shape"
+            )
+        if inside[0].ent_type != KNOWN:
+            if kind == "person":
+                return Verdict("drop", surface, "open_loop_shape")
+            return Verdict("keep", surface, "open_loop_shape", flagged=True)
     if kind == "person" and not any(_is_proper(t) for t in inside):
-        return Verdict("drop", surface, "no_proper_noun")
+        return Verdict("keep", surface, "no_proper_noun", flagged=True)
     if not _supported(inside, kind):
         return Verdict("keep", surface, "kind_unsupported", flagged=True)
     return Verdict("keep", surface, "ok")

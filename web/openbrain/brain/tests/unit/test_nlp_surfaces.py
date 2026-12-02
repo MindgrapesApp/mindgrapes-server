@@ -61,11 +61,13 @@ def test_aux_then_verb_counts_as_open_loop_shape():
     assert verdict == Verdict("repair", "Dana", "open_loop_shape")
 
 
-def test_person_without_proper_noun_drops():
+# Controller-ruled change (#129 F8): a non-verb-led person without a proper noun
+# is kept and flagged, not dropped.
+def test_person_without_proper_noun_is_kept_and_flagged():
     text = "Spoke to the plumber"
     tokens = toks(text, [("the", "DET", ""), ("plumber", "NOUN", "")])
     verdict = review(tokens, text, "the plumber", "person")
-    assert verdict == Verdict("drop", "the plumber", "no_proper_noun")
+    assert verdict == Verdict("keep", "the plumber", "no_proper_noun", flagged=True)
 
 
 def test_lowercase_known_entity_is_kept():
@@ -138,3 +140,86 @@ def test_later_token_aligned_occurrence_is_used():
     verdict = review(tokens, text, "Dana", "person")
     assert verdict.action == "keep"
     assert verdict.reason == "ok"
+
+
+def test_known_junk_entity_repairs_to_its_proper_run():
+    text = "Need to reconnect with Dana soon"
+    tokens = toks(
+        text,
+        [
+            ("reconnect", "VERB", "KNOWN"),
+            ("with", "ADP", "KNOWN"),
+            ("Dana", "PROPN", "KNOWN"),
+        ],
+    )
+    verdict = review(tokens, text, "reconnect with Dana", "person")
+    assert verdict == Verdict("repair", "Dana", "open_loop_shape")
+
+
+def test_locate_prefers_the_occurrence_with_a_proper_token():
+    text = "Mark the calendar. Lunch with Mark on Friday."
+    tokens = toks(
+        text,
+        [
+            ("Mark", "VERB", ""),
+            ("the", "DET", ""),
+            ("calendar", "NOUN", ""),
+            ("Lunch", "NOUN", ""),
+            ("with", "ADP", ""),
+            ("Mark", "PROPN", "PERSON"),
+        ],
+    )
+    # second "Mark" starts after the first; toks() finds occurrences in order
+    verdict = review(tokens, text, "Mark", "person")
+    assert verdict == Verdict("keep", "Mark", "ok")
+
+
+def test_locate_falls_back_to_first_aligned_match():
+    text = "Mark the calendar. Mark it done."
+    tokens = toks(
+        text,
+        [("Mark", "VERB", ""), ("the", "DET", ""), ("Mark", "VERB", "")],
+    )
+    verdict = review(tokens, text, "Mark", "person")
+    assert verdict == Verdict("drop", "Mark", "open_loop_shape")
+
+
+def test_non_person_open_loop_without_proper_run_is_flagged_keep():
+    text = "Save the Children is a charity"
+    tokens = toks(
+        text,
+        [("Save", "VERB", ""), ("the", "DET", ""), ("Children", "NOUN", "")],
+    )
+    verdict = review(tokens, text, "Save the Children", "org")
+    assert verdict == Verdict("keep", "Save the Children", "open_loop_shape", True)
+
+
+def test_org_with_labelled_first_token_skips_open_loop_rule():
+    text = "Save the Children is a charity"
+    tokens = toks(
+        text,
+        [("Save", "VERB", "ORG"), ("the", "DET", "ORG"), ("Children", "NOUN", "ORG")],
+    )
+    verdict = review(tokens, text, "Save the Children", "org")
+    assert verdict == Verdict("keep", "Save the Children", "ok")
+
+
+def test_known_first_token_skips_open_loop_rule_when_no_proper_run():
+    # A known entity whose words are all non-proper POS has nothing to repair to.
+    text = "Take the Lead is a charity"
+    tokens = toks(
+        text,
+        [("Take", "VERB", "KNOWN"), ("the", "DET", "KNOWN"), ("Lead", "VERB", "KNOWN")],
+    )
+    verdict = review(tokens, text, "Take the Lead", "org")
+    assert verdict == Verdict("keep", "Take the Lead", "ok")
+
+
+def test_non_person_open_loop_with_proper_run_still_repairs():
+    text = "Visit Acme Corp today"
+    tokens = toks(
+        text,
+        [("Visit", "VERB", ""), ("Acme", "PROPN", ""), ("Corp", "PROPN", "")],
+    )
+    verdict = review(tokens, text, "Visit Acme Corp", "org")
+    assert verdict == Verdict("repair", "Acme Corp", "open_loop_shape")

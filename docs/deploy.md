@@ -485,8 +485,10 @@ passed `can_viewer_read`. It cannot be revoked once minted (no clawback, per
 
 # 2. Rebuild the image. #42 added Pillow, pillow-heif, and boto3; a stale image
 #    boots fine and then fails at the first capture.
-docker compose build web
+docker compose build web consolidation
 docker compose up -d
+#    The consolidation worker no longer shares the web image (#129 adds spaCy
+#    to it), so it must be built too or it keeps running the old code.
 
 # 3. Apply the brain schema delta (brain.blobs / brain.attachments live in
 #    init/18 + init/19; an existing volume does not get them from init/).

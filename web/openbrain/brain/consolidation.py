@@ -145,7 +145,9 @@ def handle_notification(
         }
 
     review_surface = None
+    spacy_ms = 0.0
     if review is not None:
+        started = time.perf_counter()
         try:
             review_surface = review(row["content"])
         except Exception as err:  # noqa: BLE001 — review is advisory; never fail the row.
@@ -154,8 +156,10 @@ def handle_notification(
                 experience_id,
                 type(err).__name__,
             )
+        spacy_ms = (time.perf_counter() - started) * 1000
 
     acc = new_accumulator()
+    acc["spacy_ms"] = round(spacy_ms)
     try:
         with transaction.atomic(), brain_cursor() as cursor:
             # What the capture already resolved wins over re-resolving the surfaces
@@ -193,7 +197,7 @@ def handle_notification(
     logger.info(
         "consolidation: %s attempt=%s complete claims=%s skipped_self=%s queued=%s "
         "surfaces_repaired=%s surfaces_dropped=%s surfaces_flagged=%s "
-        "claims_skipped_surface=%s",
+        "claims_skipped_surface=%s open_loops_detected=%s spacy_ms=%s",
         experience_id,
         attempts,
         acc["claims_inserted"],
@@ -203,6 +207,8 @@ def handle_notification(
         acc["surfaces_dropped"],
         acc["surfaces_flagged"],
         acc["claims_skipped_surface"],
+        acc["open_loops_detected"],
+        acc["spacy_ms"],
     )
     return {
         "experience_id": experience_id,
@@ -216,6 +222,8 @@ def handle_notification(
         "surfaces_dropped": acc["surfaces_dropped"],
         "surfaces_flagged": acc["surfaces_flagged"],
         "claims_skipped_surface": acc["claims_skipped_surface"],
+        "open_loops_detected": acc["open_loops_detected"],
+        "spacy_ms": acc["spacy_ms"],
     }
 
 
