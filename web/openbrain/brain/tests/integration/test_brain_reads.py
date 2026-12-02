@@ -133,3 +133,18 @@ def test_search_runs_hybrid_with_viewer_filter():
     # Exercises match_brain_hybrid's p_viewer named arg + the ::vector cast.
     results = search_experiences(VIEWER, "anything", 10)
     assert isinstance(results, list)
+
+
+@pytest.mark.usefixtures("brain_write_txn")
+@override_settings(
+    BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_brain_reads._zero_embed"
+)
+def test_search_rows_include_owner():
+    eid = _seed_experience(
+        owner="itest-viewer", content="zorblax quuxwhistle owner probe"
+    )
+
+    results = search_experiences("itest-viewer", "zorblax quuxwhistle", 10)
+
+    hit = next(r for r in results if r["id"] == eid)
+    assert hit["owner"] == "itest-viewer"

@@ -350,10 +350,23 @@ def search(request):
     )
     # results is None until a query is run, distinguishing "no query yet" from
     # an empty result set in the template.
-    context = {"q": query, "results": None, "error": False}
+    viewer = viewer_id(request)
+    context = {
+        "q": query,
+        "results": None,
+        "error": False,
+        "viewer": viewer,
+        "limit": limit,
+        "next_limit": min(limit + 10, MAX_SEARCH_LIMIT),
+        "show_more": False,
+    }
     if query:
         try:
-            context["results"] = search_experiences(viewer_id(request), query, limit)
+            results = search_experiences(viewer, query, limit)
+            context["results"] = results
+            context["show_more"] = (
+                bool(results) and len(results) == limit < MAX_SEARCH_LIMIT
+            )
         except EmbeddingError:
             # The embedding service is a read-time dependency; degrade to a
             # retry-able message instead of a 500.

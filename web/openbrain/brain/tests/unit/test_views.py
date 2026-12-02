@@ -373,6 +373,38 @@ def test_search_full_page_renders_results_with_chips(client, member, monkeypatch
     assert 'name="q"' in body  # full page keeps the form
 
 
+def test_search_context_show_more_when_full_page(client, member, monkeypatch):
+    client.force_login(member)
+    monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
+    monkeypatch.setattr(
+        "openbrain.brain.views.search_experiences",
+        lambda *a: [_result_row() for _ in range(10)],
+    )
+    resp = client.get(SEARCH_URL + "?q=acme")
+    assert resp.context["show_more"] is True
+    assert resp.context["limit"] == 10
+    assert resp.context["next_limit"] == 20
+
+
+def test_search_no_show_more_at_cap(client, member, monkeypatch):
+    client.force_login(member)
+    monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
+    monkeypatch.setattr(
+        "openbrain.brain.views.search_experiences",
+        lambda *a: [_result_row() for _ in range(50)],
+    )
+    resp = client.get(SEARCH_URL + "?q=acme&limit=50")
+    assert resp.context["show_more"] is False
+    assert resp.context["next_limit"] == 50
+
+
+def test_search_context_viewer_is_user_pk(client, member, monkeypatch):
+    client.force_login(member)
+    monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
+    resp = client.get(SEARCH_URL)
+    assert resp.context["viewer"] == str(member.pk)
+
+
 def test_search_htmx_returns_results_partial_without_form(client, member, monkeypatch):
     client.force_login(member)
     monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
