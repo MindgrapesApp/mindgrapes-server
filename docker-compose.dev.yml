@@ -10,7 +10,7 @@
 #   pg volume    : pgdata_dev       (physically separate from live pgdata)
 #   minio volume : miniodata_dev    (attachment blobs; separate from live)
 #   db name      : openbrain_dev
-#   host ports   : 5433 / 8080 / 8025 / 9100 / 9101
+#   host ports   : 5435 / 8080 / 8025 / 9100 / 9101
 #                  (no collision with live 5432/80/443)
 #   containers   : openbrain-dev-*
 #
@@ -25,7 +25,7 @@ services:
     container_name: openbrain-dev-postgres
     restart: unless-stopped
     ports:
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:5435:5432"
     environment:
       POSTGRES_USER: openbrain
       POSTGRES_PASSWORD: devpassword

@@ -59,9 +59,9 @@ dev-test-integration:  ## Run brain.* + mcp integration tests against the dev Po
 		-m integration --ds=config.settings.test_integration; \
 		rc=\$$?; [ \$$rc -eq 5 ] && exit 0; exit \$$rc"
 
-# Host port of the dev Postgres (docker-compose.dev.yml maps 5433); override if
+# Host port of the dev Postgres (docker-compose.dev.yml maps 5435); override if
 # remapped, e.g. `make dev-test-e2e PGPORT=5435`.
-PGPORT ?= 5433
+PGPORT ?= 5435
 
 dev-test-e2e:     ## Run the Playwright bulk-retract e2e on the host against the dev Postgres
 	cd web && PGHOST=localhost PGPORT=$(PGPORT) POSTGRES_DB=openbrain_dev \

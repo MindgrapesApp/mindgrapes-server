@@ -2,7 +2,7 @@
 # ABOUTME: Runs against the dev Postgres via an in-process live server; seeds and cleans its own rows.
 """Run with the dev stack up (see `make dev-test-e2e`):
 
-    PGHOST=localhost PGPORT=5433 uv run pytest openbrain/tests/e2e/test_bulk_retract.py \\
+    PGHOST=localhost PGPORT=5435 uv run pytest openbrain/tests/e2e/test_bulk_retract.py \\
         -m e2e --ds=config.settings.test_integration
 
 pytest-django's live_server and db fixtures are deliberately unused: both would
