@@ -5,13 +5,13 @@ import logging
 from collections.abc import Callable
 
 from openbrain.brain.db import dictfetchall
+from openbrain.brain.nlp.surfaces import Verdict
 from openbrain.brain.services.entity_resolver import resolve_or_create_entity
 from openbrain.brain.services.name_matching import (
     REUSE_THRESHOLD,
     _is_abbreviation,
     _normalize,
 )
-from openbrain.brain.nlp.surfaces import Verdict
 from openbrain.brain.services.reviews import (
     SOURCE_CLAIM,
     open_provisional_binding_on_cursor,
@@ -283,6 +283,46 @@ def _bind_entity(
     return outcome["entity_id"]
 
 
+def _review_claim_surfaces(
+    review_surface: Callable[[str, str], Verdict] | None,
+    experience_id: str,
+    claim: dict,
+    bindings: dict | None,
+    acc: dict,
+) -> tuple[str, str] | None:
+    """The (subject, object) names to bind after review, or None to skip the claim.
+
+    Both entity surfaces are reviewed before either is bound, so a dropped object
+    cannot leave a freshly minted subject behind. Concept and literal objects are
+    not reviewed, and an object the capture already bound is trusted as-is.
+    """
+    subject_name, object_name = claim["subject"], claim["object"]
+    if review_surface is None:
+        return subject_name, object_name
+    skip = False
+    verdict = _review_surface(
+        review_surface, experience_id, subject_name, claim["subject_kind"], acc
+    )
+    if verdict is not None:
+        skip = verdict.action == "drop"
+        if verdict.action == "repair":
+            subject_name = verdict.surface
+    if claim["object_kind"] != "concept" and not (
+        bindings and lookup_binding(bindings, object_name, claim["object_kind"])
+    ):
+        verdict = _review_surface(
+            review_surface, experience_id, object_name, claim["object_kind"], acc
+        )
+        if verdict is not None:
+            skip = skip or verdict.action == "drop"
+            if verdict.action == "repair":
+                object_name = verdict.surface
+    if skip:
+        acc["claims_skipped_surface"] += 1
+        return None
+    return subject_name, object_name
+
+
 def write_claim_for_experience(
     cursor,
     experience_id: str,
@@ -313,36 +353,10 @@ def write_claim_for_experience(
         acc["claims_skipped_self"] += 1
         return
 
-    subject_name = claim["subject"]
-    object_name = claim["object"]
-    if review_surface is not None:
-        # Review both entity surfaces before binding either, so a dropped object
-        # cannot leave a freshly minted subject behind. Concept and literal
-        # objects are not reviewed, and an object the capture already bound is
-        # trusted as-is.
-        skip = False
-        verdict = _review_surface(
-            review_surface, experience_id, subject_name, claim["subject_kind"], acc
-        )
-        if verdict is not None:
-            if verdict.action == "drop":
-                skip = True
-            elif verdict.action == "repair":
-                subject_name = verdict.surface
-        if claim["object_kind"] != "concept" and not (
-            bindings and lookup_binding(bindings, object_name, claim["object_kind"])
-        ):
-            verdict = _review_surface(
-                review_surface, experience_id, object_name, claim["object_kind"], acc
-            )
-            if verdict is not None:
-                if verdict.action == "drop":
-                    skip = True
-                elif verdict.action == "repair":
-                    object_name = verdict.surface
-        if skip:
-            acc["claims_skipped_surface"] += 1
-            return
+    names = _review_claim_surfaces(review_surface, experience_id, claim, bindings, acc)
+    if names is None:
+        return
+    subject_name, object_name = names
 
     subject_id = _bind_entity(
         cursor,
@@ -426,7 +440,10 @@ def write_claims_for_experience(
     a = acc if acc is not None else new_accumulator()
     for claim in claims:
         write_claim_for_experience(
-            cursor, experience_id, embedding, claim,
+            cursor,
+            experience_id,
+            embedding,
+            claim,
             extracted_by,
             a,
             bindings,
