@@ -35,7 +35,7 @@ from .services import list_active_grants, revoke_client
 # constrained: a registrant may only ever be a public client doing the
 # authorization-code + refresh flow, and may declare at most this many
 # redirect URIs.
-MAX_REDIRECT_URIS = 5
+MAX_REDIRECT_URIS = 10
 
 
 @cors

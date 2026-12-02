@@ -437,6 +437,37 @@ def test_dcr_allows_loopback_http_redirect():
     assert res.status_code == 201
 
 
+def _gemini_redirects(n):
+    return [
+        f"https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-{i:024x}"
+        for i in range(n)
+    ]
+
+
+def test_dcr_accepts_gemini_sized_redirect_list():
+    # Gemini's connector registers more than five callbacks in one request;
+    # the old cap of five rejected it as "redirect URL was rejected".
+    res = Client().post(
+        "/oauth/register",
+        data=json.dumps({"redirect_uris": _gemini_redirects(7)}),
+        content_type="application/json",
+    )
+    assert res.status_code == 201, res.content
+    client = OAuthClient.objects.get(client_id=res.json()["client_id"])
+    assert client.redirect_uris == _gemini_redirects(7)
+
+
+def test_dcr_rejects_more_than_ten_redirects():
+    res = Client().post(
+        "/oauth/register",
+        data=json.dumps({"redirect_uris": _gemini_redirects(11)}),
+        content_type="application/json",
+    )
+    assert res.status_code == 400
+    assert res.json()["error"] == "invalid_redirect_uri"
+    assert OAuthClient.objects.count() == 0
+
+
 def test_dcr_allows_private_use_scheme_redirect():
     res = Client().post(
         "/oauth/register",
