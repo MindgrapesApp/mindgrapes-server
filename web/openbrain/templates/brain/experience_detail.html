@@ -5,7 +5,7 @@
 {% block extra_head %}
   <style>
     /* Phone tap-target floor (WCAG 2.5.5): Bulma .is-small buttons render ~32px
-       tall. Edit / Delete / the visibility toggle are this page's primary
+       tall. Edit / Retract / the visibility toggle are this page's primary
        controls, and the Metadata summary is a bare ~20px text line. Lift both. */
     @media (max-width: 480px) {
       .button.is-small { min-height: 44px; }
@@ -20,7 +20,7 @@
     {% if experience.deleted_at %}
       <div class="notification is-warning" role="status">
         <span aria-hidden="true">🗑</span>
-        <strong>Deleted.</strong> This experience was removed on
+        <strong>Retracted.</strong> This experience was removed on
         {{ experience.deleted_at|date:"M j, Y" }}. It stays reachable here as part
         of the audit trail.
       </div>
@@ -48,7 +48,7 @@
           <button class="button is-small is-danger is-light"
                   hx-get="/experience/{{ experience.id }}/delete"
                   hx-target="#modal-host" hx-swap="innerHTML">
-            Delete
+            Retract
           </button>
         </div>
       </div>

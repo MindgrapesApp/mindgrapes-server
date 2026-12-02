@@ -1,12 +1,12 @@
-{% comment %}Delete-confirm modal (US-6). The usage counts are the emotional content: they
+{% comment %}Retract-confirm modal (US-6). The usage counts are the emotional content: they
    tell the owner exactly what this soft-delete touches before they commit. Soft
-   un-delete isn't offered, but the row stays reachable with a deleted banner.{% endcomment %}
+   un-delete isn't offered, but the row stays reachable with a retracted banner.{% endcomment %}
 <div class="modal is-active" id="delete-modal" role="dialog" aria-modal="true"
      aria-labelledby="delete-modal-title">
   <div class="modal-background" hx-on:click="this.closest('#delete-modal').remove()"></div>
   <div class="modal-card">
     <header class="modal-card-head">
-      <p class="modal-card-title" id="delete-modal-title">Delete this experience?</p>
+      <p class="modal-card-title" id="delete-modal-title">Retract this memory?</p>
       <button class="delete" aria-label="close"
               hx-on:click="this.closest('#delete-modal').remove()"></button>
     </header>
@@ -21,9 +21,9 @@
           <p class="has-text-grey">{{ usage.mentioned_entity_names|join:", " }}</p>
         {% endif %}
         <p class="mt-3">Claims whose only live source is this experience will be
-          retracted. It stays reachable afterwards with a deleted banner.</p>
+          retracted. It stays reachable afterwards with a retracted banner.</p>
       {% else %}
-        <p>This experience will be soft-deleted. It stays reachable afterwards with
+        <p>This experience will be retracted. It stays reachable afterwards with
           a deleted banner.</p>
       {% endif %}
     </section>
@@ -31,7 +31,7 @@
       <button class="button is-danger"
               hx-post="/experience/{{ experience.id }}/delete"
               hx-swap="none">
-        Delete
+        Retract
       </button>
       <button class="button"
               hx-on:click="this.closest('#delete-modal').remove()">
