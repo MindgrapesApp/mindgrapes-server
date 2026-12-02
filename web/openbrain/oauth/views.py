@@ -229,6 +229,27 @@ def connect(request):
             ],
         },
         {
+            "app": "Gemini",
+            "command": None,
+            "steps": [
+                "Turn on Developer Mode at gemini.google.com/devmode (or in "
+                "Gemini's Settings).",
+                "Create a custom MCP app, give it a name, and paste your "
+                "brain's address (above) as the server URL.",
+                "Authorize with your passkey when prompted, then check that "
+                "the brain's tools are listed before connecting.",
+            ],
+        },
+        {
+            "app": "Gemini CLI",
+            "command": f"gemini mcp add --transport http mind-grapes {mcp_url}",
+            "steps": [
+                "Run this in your terminal, then start gemini and run "
+                "/mcp auth mind-grapes to authorize with your passkey in "
+                "your browser.",
+            ],
+        },
+        {
             "app": "Cursor",
             "command": None,
             "steps": [
