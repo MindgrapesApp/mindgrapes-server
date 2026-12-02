@@ -223,3 +223,43 @@ def test_non_person_open_loop_with_proper_run_still_repairs():
     )
     verdict = review(tokens, text, "Visit Acme Corp", "org")
     assert verdict == Verdict("repair", "Acme Corp", "open_loop_shape")
+
+
+def test_known_org_with_known_tail_is_kept_whole():
+    text = "Donated to Save the Children today"
+    tokens = toks(
+        text,
+        [
+            ("Save", "VERB", "KNOWN"),
+            ("the", "DET", "KNOWN"),
+            ("Children", "NOUN", "KNOWN"),
+        ],
+    )
+    verdict = review(tokens, text, "Save the Children", "org")
+    assert verdict == Verdict("keep", "Save the Children", "ok")
+
+
+def test_known_org_with_punctuation_is_kept_whole():
+    text = "Donated to Make-A-Wish today"
+    tokens = toks(
+        text,
+        [
+            ("Make", "VERB", "KNOWN"),
+            ("-", "PUNCT", "KNOWN"),
+            ("A", "DET", "KNOWN"),
+            ("-", "PUNCT", "KNOWN"),
+            ("Wish", "PROPN", "KNOWN"),
+        ],
+    )
+    verdict = review(tokens, text, "Make-A-Wish", "org")
+    assert verdict == Verdict("keep", "Make-A-Wish", "ok")
+
+
+def test_repair_run_never_includes_punctuation():
+    text = "Call - Dana today"
+    tokens = toks(
+        text,
+        [("Call", "VERB", ""), ("-", "PUNCT", "KNOWN"), ("Dana", "PROPN", "")],
+    )
+    verdict = review(tokens, text, "Call - Dana", "person")
+    assert verdict == Verdict("repair", "Dana", "open_loop_shape")

@@ -31,7 +31,17 @@ class Verdict:
     flagged: bool = False
 
 
-_NON_PROPER_POS = {"VERB", "AUX", "ADP", "PART", "DET", "SCONJ", "CCONJ", "PRON"}
+_NON_PROPER_POS = {
+    "VERB",
+    "AUX",
+    "ADP",
+    "PART",
+    "DET",
+    "SCONJ",
+    "CCONJ",
+    "PRON",
+    "PUNCT",
+}
 
 
 def _is_proper(tok: Tok) -> bool:
@@ -56,10 +66,12 @@ def _open_loop_shape(inside: list[Tok]) -> bool:
 
 
 def _labelled_first(tok: Tok, kind: str) -> bool:
-    # A NER label compatible with the kind marks a real entity. KNOWN alone does
-    # not: a known junk entity ("reconnect with Dana") is KNOWN on every token, so
-    # a KNOWN first word only skips the rule when there is no proper run to repair.
-    return _has_label(tok, kind) and tok.ent_type != KNOWN
+    # A NER label compatible with the kind marks a real entity. For non-person
+    # kinds a KNOWN first word counts too ("Save the Children" must stay whole).
+    # For persons it does not: a known junk entity ("reconnect with Dana") is KNOWN
+    # on every token, so a KNOWN first word only skips the rule when there is no
+    # proper run to repair.
+    return _has_label(tok, kind) and (tok.ent_type != KNOWN or kind != "person")
 
 
 def _longest_proper_run(inside: list[Tok]) -> list[Tok]:
