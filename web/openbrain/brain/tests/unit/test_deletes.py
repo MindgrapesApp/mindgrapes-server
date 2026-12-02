@@ -130,3 +130,56 @@ def test_get_usage_private_not_mine_is_none(monkeypatch):
     cursor = StubCursor([(["owner", "visibility"], [("bob", "private")])])
     _patch(monkeypatch, cursor)
     assert get_usage("alice", ID) is None
+
+
+# --- batch retract precedence (404 > 403 > 409) --------------------------------
+
+OTHER_ID = "22222222-2222-2222-2222-222222222222"
+MISSING_ID = "33333333-3333-3333-3333-333333333333"
+THIRD_ID = "44444444-4444-4444-4444-444444444444"
+
+
+def _row(id, owner="alice", visibility="private", superseded_by=None):
+    return {
+        "id": id,
+        "owner": owner,
+        "visibility": visibility,
+        "deleted_at": None,
+        "superseded_by": superseded_by,
+    }
+
+
+def test_check_batch_precedence_missing_beats_not_owned():
+    from openbrain.brain.services.deletes import _check_batch
+
+    rows = [_row(OTHER_ID, owner="bob", visibility="shared")]
+    with pytest.raises(ExperienceNotFound):
+        _check_batch("alice", [OTHER_ID, MISSING_ID], rows=rows)
+
+
+def test_check_batch_not_owned_beats_superseded():
+    from openbrain.brain.services.deletes import _check_batch
+
+    rows = [
+        _row(OTHER_ID, owner="bob", visibility="shared"),
+        _row(ID, superseded_by=THIRD_ID),
+    ]
+    with pytest.raises(NotOwner):
+        _check_batch("alice", [ID, OTHER_ID], rows=rows)
+
+
+def test_check_batch_superseded_raises():
+    from openbrain.brain.exceptions import Superseded
+    from openbrain.brain.services.deletes import _check_batch
+
+    rows = [_row(ID), _row(OTHER_ID, superseded_by=ID)]
+    with pytest.raises(Superseded):
+        _check_batch("alice", [ID, OTHER_ID], rows=rows)
+
+
+def test_check_batch_private_not_mine_is_not_found():
+    from openbrain.brain.services.deletes import _check_batch
+
+    rows = [_row(OTHER_ID, owner="bob", visibility="private")]
+    with pytest.raises(ExperienceNotFound):
+        _check_batch("alice", [OTHER_ID], rows=rows)
