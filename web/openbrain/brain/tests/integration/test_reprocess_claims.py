@@ -476,6 +476,9 @@ def test_select_experiences_ids_normalized(tmp_path):
     assert from_file == [a, b]
     assert _selected(ids=from_list) == [a, b]
 
+    many = [str(uuid.uuid4()) for _ in range(8)]
+    assert parse_ids(",".join([*many, many[0]])) == many
+
 
 def test_key_claims_merged_subject_keys_to_survivor():
     loser = _seed_entity("Qwxplorb Loser")

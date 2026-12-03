@@ -160,7 +160,11 @@ def _canonical_id(value: str) -> str:
 
 def parse_ids(value: str) -> list[str]:
     path = Path(value)
-    text = path.read_text() if path.is_file() else value
+    try:
+        is_file = path.is_file()
+    except OSError:
+        is_file = False
+    text = path.read_text() if is_file else value
     ids: list[str] = []
     for part in text.replace(",", "\n").splitlines():
         part = part.strip()
