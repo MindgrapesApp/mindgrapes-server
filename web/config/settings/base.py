@@ -255,3 +255,30 @@ MAX_IMAGE_UPLOAD_BYTES = env.int("MAX_IMAGE_UPLOAD_BYTES", default=12 * 1024 * 1
 
 # spaCy pipeline the consolidation worker loads (worker image only; #129).
 SPACY_MODEL = env("SPACY_MODEL", default="en_core_web_trf")
+
+# openbrain.* INFO lines (consolidation completion and surface counters, #129)
+# reach stdout so `docker logs` shows them (#130). Django's own loggers keep
+# DEFAULT_LOGGING. disable_existing_loggers stays False so uvicorn's loggers,
+# configured before Django starts in the web container, are not silenced.
+# Propagation stays on so pytest's caplog (a root handler) sees app records.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "plain": {"format": "%(asctime)s %(levelname)s %(name)s %(message)s"},
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "stream": "ext://sys.stdout",
+            "formatter": "plain",
+        },
+    },
+    "loggers": {
+        "openbrain": {
+            "handlers": ["console"],
+            "level": env("LOG_LEVEL", default="INFO"),
+            "propagate": True,
+        },
+    },
+}
