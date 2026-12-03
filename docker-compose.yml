@@ -110,7 +110,8 @@ services:
       timeout: 3s
       retries: 5
 
-  # Python consolidation worker (epic #117, Slice D). Same image; holds a
+  # Python consolidation worker (epic #117, Slice D). Worker image stage (web code
+  # plus spaCy, #129); holds a
   # dedicated LISTEN brain_consolidate connection and runs claim extraction per
   # row the pg_cron tick hands it. A standalone service so consolidation runs
   # independently of the MCP service.

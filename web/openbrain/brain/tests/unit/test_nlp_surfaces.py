@@ -7,11 +7,17 @@ from openbrain.brain.nlp.surfaces import Tok, Verdict, review
 
 
 def toks(text, spec):
+    # ent "KNOWN" marks a token matched by a live entity name; "KNOWN+LABEL"
+    # marks one that is known and also carries a NER label. A fourth element,
+    # when present, says whether the token starts a sentence.
     out = []
     pos = 0
-    for word, tag, ent in spec:
+    for word, tag, ent, *rest in spec:
         start = text.index(word, pos)
-        out.append(Tok(word, tag, ent, start, start + len(word)))
+        known = ent.startswith("KNOWN")
+        label = ent.partition("+")[2] if known else ent
+        sent_start = bool(rest and rest[0])
+        out.append(Tok(word, tag, label, start, start + len(word), known, sent_start))
         pos = start + len(word)
     return out
 
@@ -312,3 +318,73 @@ def test_tied_unlabelled_runs_are_flagged_not_repaired():
     assert verdict == Verdict(
         "keep", "ask Google about Sarah", "ambiguous_repair", flagged=True
     )
+
+
+def test_known_junk_place_repairs_instead_of_being_protected():
+    text = "Need to head to Boston on Monday"
+    tokens = toks(
+        text,
+        [
+            ("head", "VERB", "KNOWN"),
+            ("to", "ADP", "KNOWN"),
+            ("Boston", "PROPN", "KNOWN+GPE"),
+        ],
+    )
+    verdict = review(tokens, text, "head to Boston", "place")
+    assert verdict == Verdict("repair", "Boston", "open_loop_shape")
+
+
+def test_known_person_keeps_its_ner_label_and_stays_whole():
+    text = "Rob Jones called about the lease"
+    tokens = toks(
+        text,
+        [
+            ("Rob", "VERB", "KNOWN+PERSON", True),
+            ("Jones", "PROPN", "KNOWN+PERSON"),
+            ("called", "VERB", ""),
+        ],
+    )
+    verdict = review(tokens, text, "Rob Jones", "person")
+    assert verdict == Verdict("keep", "Rob Jones", "ok")
+
+
+def test_known_person_missed_by_ner_is_not_cut_to_last_name():
+    text = "Rob Jones called about the lease"
+    tokens = toks(
+        text,
+        [
+            ("Rob", "VERB", "KNOWN", True),
+            ("Jones", "PROPN", "KNOWN"),
+            ("called", "VERB", ""),
+        ],
+    )
+    verdict = review(tokens, text, "Rob Jones", "person")
+    assert verdict == Verdict("keep", "Rob Jones", "ok")
+
+
+def test_sentence_initial_known_junk_repairs_to_the_ner_person():
+    text = "Reconnect with Bo next week"
+    tokens = toks(
+        text,
+        [
+            ("Reconnect", "VERB", "KNOWN", True),
+            ("with", "ADP", "KNOWN"),
+            ("Bo", "PROPN", "KNOWN+PERSON"),
+        ],
+    )
+    verdict = review(tokens, text, "Reconnect with Bo", "person")
+    assert verdict == Verdict("repair", "Bo", "open_loop_shape")
+
+
+def test_sentence_initial_capital_alone_does_not_protect_a_known_name():
+    text = "Head to Boston on Monday"
+    tokens = toks(
+        text,
+        [
+            ("Head", "VERB", "KNOWN", True),
+            ("to", "ADP", "KNOWN"),
+            ("Boston", "PROPN", "KNOWN+GPE"),
+        ],
+    )
+    verdict = review(tokens, text, "Head to Boston", "place")
+    assert verdict == Verdict("repair", "Boston", "open_loop_shape")

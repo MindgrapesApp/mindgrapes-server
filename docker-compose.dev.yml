@@ -177,8 +177,8 @@ services:
       timeout: 3s
       retries: 5
 
-  # Python consolidation worker (epic #117, Slice D). Same web image, but instead
-  # of serving HTTP it holds a dedicated LISTEN brain_consolidate connection and
+  # Python consolidation worker (epic #117, Slice D). Builds the worker image stage
+  # (web code plus spaCy, #129); instead of serving HTTP it holds a dedicated LISTEN brain_consolidate connection and
   # runs claim extraction for each row the pg_cron tick hands it. The sole
   # consolidator. Skips migrate-on-boot (web owns migrations); run_consolidation runs its own
   # schema boot-gate.

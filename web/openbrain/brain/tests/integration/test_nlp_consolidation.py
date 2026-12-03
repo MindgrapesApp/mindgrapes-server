@@ -11,7 +11,8 @@ from django.db import connection  # noqa: E402
 
 from openbrain.brain.consolidation import handle_notification  # noqa: E402
 from openbrain.brain.nlp.pipeline import (  # noqa: E402
-    load_known_names,
+    KnownNames,
+    db_reviewer,
     load_pipeline,
     make_reviewer,
 )
@@ -36,6 +37,15 @@ _CLAIMS = {
 }
 
 
+def _junk_count():
+    with connection.cursor() as cur:
+        cur.execute(
+            "select count(*) from brain.entities where canonical_name = %s",
+            ["reconnect with Dana"],
+        )
+        return cur.fetchone()[0]
+
+
 def test_reconnect_phrase_binds_claim_to_repaired_person():
     eid = str(uuid.uuid4())
     with connection.cursor() as cur:
@@ -45,7 +55,8 @@ def test_reconnect_phrase_binds_claim_to_repaired_person():
             "values (%s::uuid, %s, %s::vector, 'in_progress', 1)",
             [eid, _CONTENT, _VEC],
         )
-    nlp = load_pipeline(settings.SPACY_MODEL, [])
+    nlp = load_pipeline(settings.SPACY_MODEL)
+    junk_before = _junk_count()
 
     outcome = handle_notification(
         eid,
@@ -57,12 +68,8 @@ def test_reconnect_phrase_binds_claim_to_repaired_person():
     assert outcome["surfaces_repaired"] == 1
     assert outcome["open_loops_detected"] == 1
     assert outcome["spacy_ms"] >= 0
+    junk = _junk_count() - junk_before
     with connection.cursor() as cur:
-        cur.execute(
-            "select count(*) from brain.entities where canonical_name = %s",
-            ["reconnect with Dana"],
-        )
-        junk = cur.fetchone()[0]
         cur.execute(
             "select e.canonical_name from brain.claims c "
             "join brain.entities e on e.id = c.subject_id "
@@ -91,8 +98,7 @@ def test_lowercase_org_surface_binds_to_the_seeded_entity():
             "values (%s::uuid, %s, %s::vector, 'in_progress', 1)",
             [eid, content, _VEC],
         )
-        known = load_known_names(cur)
-    nlp = load_pipeline(settings.SPACY_MODEL, known)
+    nlp = load_pipeline(settings.SPACY_MODEL)
     claims = {
         "claims": [
             _CLAIMS["claims"][0] | {"subject": "Dana", "object": "zorblax industries"}
@@ -102,7 +108,7 @@ def test_lowercase_org_surface_binds_to_the_seeded_entity():
     outcome = handle_notification(
         eid,
         extract=lambda **_k: claims,
-        review=lambda text: make_reviewer(nlp, text),
+        review=db_reviewer(nlp, KnownNames(nlp, []), connection.cursor),
     )
 
     assert outcome["status"] == "complete"

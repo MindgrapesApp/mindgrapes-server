@@ -11,16 +11,19 @@ KIND_LABELS = {
     "place": {"GPE", "LOC", "FAC"},
     "event": {"EVENT"},
 }
-KNOWN = "KNOWN"
 
 
 @dataclass(frozen=True)
 class Tok:
+    # ent_type is spaCy's own NER label; known marks a token inside a match of a
+    # live entity name. They are separate so a known name never hides NER's label.
     text: str
     pos: str
     ent_type: str
     start: int
     end: int
+    known: bool = False
+    sent_start: bool = False
 
 
 @dataclass(frozen=True)
@@ -44,17 +47,27 @@ _NON_PROPER_POS = {
 }
 
 
+def _capitalized(tok: Tok) -> bool:
+    return tok.text[:1].isupper()
+
+
 def _is_proper(tok: Tok) -> bool:
     if tok.pos == "PROPN":
         return True
-    return tok.ent_type == KNOWN and tok.pos not in _NON_PROPER_POS
+    if not tok.known:
+        return False
+    # A capitalized known word is a name even when the tagger calls it a verb
+    # ("Rob Jones"); a lowercase one is not ("reconnect with Bo").
+    return _capitalized(tok) or tok.pos not in _NON_PROPER_POS
+
+
+def _ner_label(tok: Tok, kind: str) -> bool:
+    labels = KIND_LABELS.get(kind)
+    return bool(tok.ent_type) and (labels is None or tok.ent_type in labels)
 
 
 def _has_label(tok: Tok, kind: str) -> bool:
-    if tok.ent_type == KNOWN:
-        return True
-    labels = KIND_LABELS.get(kind)
-    return bool(tok.ent_type) and (labels is None or tok.ent_type in labels)
+    return tok.known or _ner_label(tok, kind)
 
 
 def _open_loop_shape(inside: list[Tok]) -> bool:
@@ -66,12 +79,14 @@ def _open_loop_shape(inside: list[Tok]) -> bool:
 
 
 def _labelled_first(tok: Tok, kind: str) -> bool:
-    # A NER label compatible with the kind marks a real entity. For non-person
-    # kinds a KNOWN first word counts too ("Save the Children" must stay whole).
-    # For persons it does not: a known junk entity ("reconnect with Dana") is KNOWN
-    # on every token, so a KNOWN first word only skips the rule when there is no
-    # proper run to repair.
-    return _has_label(tok, kind) and (tok.ent_type != KNOWN or kind != "person")
+    # A NER label compatible with the kind marks a real entity. A known first word
+    # counts only when it is capitalized mid-sentence ("Donated to Save the
+    # Children"): junk entities minted from open loops ("reconnect with Bo") are
+    # known too, and their first word is lowercase or capitalized only because it
+    # starts the sentence.
+    if _ner_label(tok, kind):
+        return True
+    return tok.known and _capitalized(tok) and not tok.sent_start
 
 
 def _proper_runs(inside: list[Tok]) -> list[list[Tok]]:
@@ -89,25 +104,29 @@ def _proper_runs(inside: list[Tok]) -> list[list[Tok]]:
 
 
 def _wrong_kind(tok: Tok, kind: str) -> bool:
-    return bool(tok.ent_type) and not _has_label(tok, kind)
+    return bool(tok.ent_type) and not _ner_label(tok, kind)
 
 
 def _repair_run(inside: list[Tok], kind: str) -> tuple[list[Tok], bool]:
     """Pick the run a surface repairs to, and whether the pick was ambiguous.
 
     Runs carrying another kind's NER label are never picked ("Google" is not a
-    person). Runs labelled for this kind win over unlabelled ones. A tie for the
-    longest candidate is ambiguous: the caller flags instead of guessing.
+    person). Runs with this kind's NER label win, then known runs, then the rest.
+    A tie for the longest candidate is ambiguous: the caller flags instead of
+    guessing. A run covering the whole surface is no repair at all.
     """
     runs = [r for r in _proper_runs(inside) if not any(_wrong_kind(t, kind) for t in r)]
-    labelled = [r for r in runs if any(_has_label(t, kind) for t in r)]
-    candidates = labelled or runs
+    ner = [r for r in runs if any(_ner_label(t, kind) for t in r)]
+    known = [r for r in runs if any(t.known for t in r)]
+    candidates = ner or known or runs
     if not candidates:
         return [], False
     longest = max(len(r) for r in candidates)
     best = [r for r in candidates if len(r) == longest]
     if len(best) > 1:
         return [], True
+    if len(best[0]) == len(inside):
+        return [], False
     return best[0], False
 
 
@@ -151,7 +170,7 @@ def review(tokens: list[Tok], text: str, surface: str, kind: str) -> Verdict:
             return Verdict(
                 "repair", text[run[0].start : run[-1].end], "open_loop_shape"
             )
-        if inside[0].ent_type != KNOWN:
+        if not inside[0].known:
             if kind == "person":
                 return Verdict("drop", surface, "open_loop_shape")
             return Verdict("keep", surface, "open_loop_shape", flagged=True)

@@ -42,17 +42,26 @@ class Command(BaseCommand):
 
         # Imported here so the web container, which has no spaCy, can still
         # import this module (#129).
-        from openbrain.brain.nlp.pipeline import (
-            ModelNotInstalled,
-            load_known_names,
-            load_pipeline,
-            make_reviewer,
-        )
+        try:
+            from openbrain.brain.nlp.pipeline import (
+                KnownNames,
+                ModelNotInstalled,
+                db_reviewer,
+                load_known_names,
+                load_pipeline,
+            )
+        except ImportError as exc:
+            self.stderr.write(
+                self.style.ERROR(
+                    "[nlp] FATAL: spaCy is not installed; run the worker image"
+                )
+            )
+            raise SystemExit(1) from exc
 
         try:
+            nlp = load_pipeline(settings.SPACY_MODEL)
             with connection.cursor() as cursor:
-                known_names = load_known_names(cursor)
-            nlp = load_pipeline(settings.SPACY_MODEL, known_names)
+                known = KnownNames(nlp, load_known_names(cursor))
         except ModelNotInstalled as exc:
             self.stderr.write(
                 self.style.ERROR(
@@ -63,12 +72,13 @@ class Command(BaseCommand):
         logger.info(
             "consolidation: spaCy model %s loaded with %d known names",
             settings.SPACY_MODEL,
-            len(known_names),
+            len(known.names),
         )
         self.stdout.write(
             f"[nlp] spaCy model {settings.SPACY_MODEL} loaded, "
-            f"{len(known_names)} known names"
+            f"{len(known.names)} known names"
         )
+        review_with_known_names = db_reviewer(nlp, known, connection.cursor)
 
         stop_event = threading.Event()
 
@@ -86,7 +96,7 @@ class Command(BaseCommand):
 
             def _review(content):
                 started = time.perf_counter()
-                reviewer = make_reviewer(nlp, content)
+                reviewer = review_with_known_names(content)
                 logger.debug(
                     "consolidation: %s spaCy parse %.0f ms",
                     experience_id,
