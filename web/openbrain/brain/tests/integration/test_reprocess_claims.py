@@ -644,6 +644,44 @@ def test_load_repoints_split_entity_experience_ids():
     assert _repoints(x) == {s: result["target_entity_id"]}
 
 
+def test_load_repoints_matches_uppercase_experience_ids_array():
+    x = _seed_experience(status="complete")
+    s = _seed_entity("Qwxplorb Subject")
+    t = _seed_entity("Qwxplorb Target")
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.correction_events "
+            "(target_kind, target_id, before, after, created_by) "
+            "values ('entity', %s::uuid, %s::jsonb, %s::jsonb, 'mcp:x')",
+            [
+                s,
+                json.dumps({"entity_id": s.upper(), "experience_ids": [x.upper()]}),
+                json.dumps({"entity_id": t.upper()}),
+            ],
+        )
+
+    assert _repoints(x) == {s: t}
+
+
+def test_load_repoints_uppercase_split_claims_event():
+    x = _seed_experience(status="complete")
+    s = _seed_entity("Qwxplorb Subject")
+    t = _seed_entity("Qwxplorb Target")
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.correction_events "
+            "(target_kind, target_id, before, after, created_by) "
+            "values ('entity', %s::uuid, %s::jsonb, %s::jsonb, 'mcp:x')",
+            [
+                s,
+                json.dumps({"entity_id": s.upper(), "experience_id": x.upper()}),
+                json.dumps({"entity_id": t.upper()}),
+            ],
+        )
+
+    assert _repoints(x) == {s: t}
+
+
 def test_load_repoints_excludes_surface_form_and_reprocess_events():
     x = _seed_experience(status="complete")
     s = _seed_entity("Qwxplorb Subject")
@@ -923,6 +961,11 @@ def test_apply_cutover_semantics():
     assert _polarity(kept) == "asserted"
     assert [c["object"] for c in report["kept"]] == ["Qwxplorb Holdings"]
     assert [c["subject"] for c in report["new"]] == ["Jon Zorptangle"]
+    assert len(report["new"]) == 1
+    assert report["new"][0]["claim_id"] in {claim_id for claim_id, _ in v4}
+    assert [c["claim_id"] for c in report["kept"]] == [matching]
+    assert [c["claim_id"] for c in report["dropped"]] == [dropped]
+    assert [c["claim_id"] for c in report["shared"]] == [shared]
 
     before, after, reason = _manifest(exp)
     assert reason == "v4 reprocess manifest (#131)"
@@ -1083,6 +1126,7 @@ def test_keep_flag_claim_reported_kept_by_flag_not_dropped():
     assert _polarity(flagged) == "asserted"
     assert report["dropped"] == []
     assert [c["object"] for c in report["kept_by_flag"]] == ["Qwxplorb Keeper"]
+    assert [c["claim_id"] for c in report["kept_by_flag"]] == [flagged]
 
 
 def test_shared_claim_reported_as_shared_even_when_matching():
@@ -1100,6 +1144,7 @@ def test_shared_claim_reported_as_shared_even_when_matching():
     )
 
     assert [c["object"] for c in report["shared"]] == ["Qwxplorb Holdings"]
+    assert [c["claim_id"] for c in report["shared"]] == [shared]
     assert report["kept"] == []
     assert _polarity(shared) == "asserted"
     assert len(_v4_sources(exp)) == 1

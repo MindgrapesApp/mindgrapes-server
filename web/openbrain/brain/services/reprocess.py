@@ -429,16 +429,20 @@ def load_tombstones(cursor, experience_id) -> list[dict]:
 
 
 _REPOINTS_SQL = """
-select ce.before->>'entity_id' as "from",
-       ce.after->>'entity_id' as "to",
+select lower(ce.before->>'entity_id') as "from",
+       lower(ce.after->>'entity_id') as "to",
        ce.created_at,
        ce.before ? 'surface_form' as has_surface_form
   from brain.correction_events ce
  where ce.target_kind = 'entity'
    and ce.before ? 'entity_id'
    and ce.after ? 'entity_id'
-   and (ce.before->>'experience_id' = %(x)s
-        or ce.before->'experience_ids' ? %(x)s)
+   and (lower(ce.before->>'experience_id') = lower(%(x)s)
+        or exists (
+          select 1
+            from jsonb_array_elements_text(ce.before->'experience_ids') e(id)
+           where lower(e.id) = lower(%(x)s)
+        ))
    and not ce.before ? 'surface_form'
    and coalesce(ce.created_by, '') not like %(reprocess)s
  order by ce.created_at, ce.id
@@ -568,6 +572,11 @@ def _render_claims(cursor, rows: list[dict]) -> list[dict]:
         obj = row.get("object_entity_id")
         rendered.append(
             {
+                **(
+                    {"claim_id": str(row["claim_id"]).lower()}
+                    if row.get("claim_id")
+                    else {}
+                ),
                 "subject": names.get(str(row["subject_id"])),
                 "predicate": row["predicate"],
                 "predicate_detail": row.get("predicate_detail"),
