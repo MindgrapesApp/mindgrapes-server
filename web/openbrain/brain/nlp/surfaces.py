@@ -74,17 +74,41 @@ def _labelled_first(tok: Tok, kind: str) -> bool:
     return _has_label(tok, kind) and (tok.ent_type != KNOWN or kind != "person")
 
 
-def _longest_proper_run(inside: list[Tok]) -> list[Tok]:
-    best: list[Tok] = []
+def _proper_runs(inside: list[Tok]) -> list[list[Tok]]:
+    runs: list[list[Tok]] = []
     run: list[Tok] = []
     for tok in inside:
         if _is_proper(tok):
             run.append(tok)
-            if len(run) > len(best):
-                best = list(run)
-        else:
+        elif run:
+            runs.append(run)
             run = []
-    return best
+    if run:
+        runs.append(run)
+    return runs
+
+
+def _wrong_kind(tok: Tok, kind: str) -> bool:
+    return bool(tok.ent_type) and not _has_label(tok, kind)
+
+
+def _repair_run(inside: list[Tok], kind: str) -> tuple[list[Tok], bool]:
+    """Pick the run a surface repairs to, and whether the pick was ambiguous.
+
+    Runs carrying another kind's NER label are never picked ("Google" is not a
+    person). Runs labelled for this kind win over unlabelled ones. A tie for the
+    longest candidate is ambiguous: the caller flags instead of guessing.
+    """
+    runs = [r for r in _proper_runs(inside) if not any(_wrong_kind(t, kind) for t in r)]
+    labelled = [r for r in runs if any(_has_label(t, kind) for t in r)]
+    candidates = labelled or runs
+    if not candidates:
+        return [], False
+    longest = max(len(r) for r in candidates)
+    best = [r for r in candidates if len(r) == longest]
+    if len(best) > 1:
+        return [], True
+    return best[0], False
 
 
 def _supported(inside: list[Tok], kind: str) -> bool:
@@ -120,7 +144,9 @@ def review(tokens: list[Tok], text: str, surface: str, kind: str) -> Verdict:
     inside = [t for t in tokens if t.start >= begin and t.end <= end]
 
     if _open_loop_shape(inside) and not _labelled_first(inside[0], kind):
-        run = _longest_proper_run(inside)
+        run, ambiguous = _repair_run(inside, kind)
+        if ambiguous:
+            return Verdict("keep", surface, "ambiguous_repair", flagged=True)
         if run:
             return Verdict(
                 "repair", text[run[0].start : run[-1].end], "open_loop_shape"

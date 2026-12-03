@@ -263,3 +263,52 @@ def test_repair_run_never_includes_punctuation():
     )
     verdict = review(tokens, text, "Call - Dana", "person")
     assert verdict == Verdict("repair", "Dana", "open_loop_shape")
+
+
+def test_repair_prefers_the_run_labelled_for_the_kind():
+    text = "ask Google about Sarah today"
+    tokens = toks(
+        text,
+        [
+            ("ask", "VERB", ""),
+            ("Google", "PROPN", "ORG"),
+            ("about", "ADP", ""),
+            ("Sarah", "PROPN", "PERSON"),
+            ("today", "NOUN", ""),
+        ],
+    )
+    verdict = review(tokens, text, "ask Google about Sarah", "person")
+    assert verdict == Verdict("repair", "Sarah", "open_loop_shape")
+
+
+def test_repair_never_picks_a_run_labelled_for_another_kind():
+    text = "ask Google about it"
+    tokens = toks(
+        text,
+        [
+            ("ask", "VERB", ""),
+            ("Google", "PROPN", "ORG"),
+            ("about", "ADP", ""),
+            ("it", "PRON", ""),
+        ],
+    )
+    verdict = review(tokens, text, "ask Google about it", "person")
+    assert verdict.action != "repair"
+
+
+def test_tied_unlabelled_runs_are_flagged_not_repaired():
+    text = "ask Google about Sarah today"
+    tokens = toks(
+        text,
+        [
+            ("ask", "VERB", ""),
+            ("Google", "PROPN", ""),
+            ("about", "ADP", ""),
+            ("Sarah", "PROPN", ""),
+            ("today", "NOUN", ""),
+        ],
+    )
+    verdict = review(tokens, text, "ask Google about Sarah", "person")
+    assert verdict == Verdict(
+        "keep", "ask Google about Sarah", "ambiguous_repair", flagged=True
+    )
