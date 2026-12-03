@@ -300,6 +300,7 @@ def _entity_claims_sql(column: str) -> str:
           join brain.entities sub on sub.id = c.subject_id
           left join brain.entities obj on obj.id = c.object_entity_id
          where c.{column} = %s::uuid
+           and c.polarity <> 'retracted'
          order by c.confidence desc nulls last, c.created_at
     """
 

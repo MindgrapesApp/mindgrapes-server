@@ -6,4 +6,4 @@
 {% elif claim.object.literal %}
   <span>{{ claim.object.literal }}</span>
 {% endif %}
-{% if claim.polarity == "negative" %}<span class="tag is-light ml-1">negated</span>{% endif %}
+{% if claim.polarity == "denied" %}<span class="tag is-light ml-1" data-testid="claim-denied">negated</span>{% elif claim.polarity == "retracted" %}<span class="tag is-warning is-light ml-1" data-testid="claim-retracted">retracted</span>{% endif %}

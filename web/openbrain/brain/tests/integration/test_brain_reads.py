@@ -115,6 +115,54 @@ def test_get_experience_detail_private_non_owner_is_none():
     assert get_experience_detail(VIEWER, eid) is None
 
 
+def _seed_retracted_claim_between(experience_id, subject_id, object_id):
+    claim_id = str(uuid.uuid4())
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.claims "
+            "(id, subject_id, predicate, object_entity_id, polarity) "
+            "values (%s::uuid, %s::uuid, 'relates_to', %s::uuid, "
+            "'retracted'::brain.polarity)",
+            [claim_id, subject_id, object_id],
+        )
+        cur.execute(
+            "insert into brain.claim_sources (claim_id, experience_id, support_kind) "
+            "values (%s::uuid, %s::uuid, 'verbatim'::brain.support_kind)",
+            [claim_id, experience_id],
+        )
+    return claim_id
+
+
+@pytest.mark.usefixtures("brain_write_txn")
+def test_get_experience_detail_keeps_retracted_claims_with_polarity():
+    # #134: the experience page is the audit view of what a capture produced, so
+    # a retracted claim stays listed, carrying its polarity for the marker.
+    eid = _seed_experience()
+    entity_id, live_id = _seed_mention_and_claim(eid)
+    retracted_id = _seed_retracted_claim_between(eid, entity_id, entity_id)
+
+    claims = get_experience_detail(VIEWER, eid)["claims_sourced_here"]
+
+    by_id = {c["claim_id"]: c["polarity"] for c in claims}
+    assert by_id == {live_id: "asserted", retracted_id: "retracted"}
+
+
+@pytest.mark.usefixtures("brain_write_txn")
+def test_get_entity_detail_hides_retracted_claims():
+    # #134: the entity page shows what is currently believed, so a retracted
+    # claim drops out of both the as-subject and as-object lists.
+    eid = _seed_experience()
+    subject_id, live_id = _seed_mention_and_claim(eid)
+    object_id, _ = _seed_mention_and_claim(eid)
+    _seed_retracted_claim_between(eid, subject_id, object_id)
+
+    subject_detail = get_entity_detail(VIEWER, subject_id, 50, 0)
+    object_detail = get_entity_detail(VIEWER, object_id, 50, 0)
+
+    assert [c["claim_id"] for c in subject_detail["claims_as_subject"]] == [live_id]
+    assert object_detail["claims_as_object"] == []
+
+
 def test_get_entity_detail_unknown_id_is_none():
     assert get_entity_detail(VIEWER, str(uuid.uuid4()), 50, 0) is None
 
