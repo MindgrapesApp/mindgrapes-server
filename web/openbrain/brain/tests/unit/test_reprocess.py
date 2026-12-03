@@ -4,6 +4,8 @@ import json
 import re
 from datetime import UTC, datetime
 
+import pytest
+
 from openbrain.brain.consolidation import CONSOLIDATION_EXTRACTED_BY
 from openbrain.brain.services import reprocess
 
@@ -190,3 +192,32 @@ def test_run_id_format():
     assert re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{4}", reprocess.new_run_id())
     fixed = datetime(2026, 12, 3, 4, 5, 6, tzinfo=UTC)
     assert reprocess.new_run_id(fixed).startswith("20261203T040506Z-")
+
+
+def test_load_cache_skips_torn_line(tmp_path):
+    path = tmp_path / "cache.jsonl"
+    good = reprocess.extraction_record("e1", "a", claims=[])
+    path.write_text(json.dumps(good) + '\n{"experience_id": "e2", "cla')
+    assert list(reprocess.load_cache(path)) == ["e1"]
+
+
+def test_empty_error_string_counts_as_error(tmp_path):
+    rec = reprocess.extraction_record("e1", "body", error="")
+    assert reprocess.validate_cached(rec, "body") == "extraction error"
+    path = tmp_path / "cache.jsonl"
+    good = reprocess.extraction_record("e1", "body", claims=[])
+    path.write_text(json.dumps(good) + "\n" + json.dumps(rec) + "\n")
+    assert "error" not in reprocess.load_cache(path)["e1"]
+
+
+def test_extraction_record_requires_exactly_one_of_claims_and_error():
+    with pytest.raises(ValueError):
+        reprocess.extraction_record("e1", "body", claims=[], error="boom")
+    with pytest.raises(ValueError):
+        reprocess.extraction_record("e1", "body")
+
+
+def test_claim_key_normalizes_raw_object_names():
+    entity = keyed(obj="o1", names={"Dana  SMITH"})
+    assert hit(keyed(literal="dana smith"), entity)
+    assert hit(entity, keyed(literal="dana smith"))

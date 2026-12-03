@@ -21,7 +21,7 @@ def claim_key(row: dict) -> tuple:
         _normalize(row.get("predicate_detail") or ""),
         row.get("object_survivor"),
         _normalize(row.get("object_literal") or ""),
-        frozenset(row.get("object_names") or ()),
+        frozenset(_normalize(n) for n in row.get("object_names") or ()),
     )
 
 
@@ -78,6 +78,8 @@ def extraction_record(
     claims: list[dict] | None = None,
     error: str | None = None,
 ) -> dict:
+    if (claims is None) == (error is None):
+        raise ValueError("extraction_record needs exactly one of claims or error")
     record = {
         "experience_id": experience_id,
         "content_sha256": content_sha256(content),
@@ -88,14 +90,14 @@ def extraction_record(
     if error is not None:
         record["error"] = error
     else:
-        record["claims"] = claims if claims is not None else []
+        record["claims"] = claims
     return record
 
 
 def validate_cached(
     record: dict, content: str, prompt_sha: str = PROMPT_SHA256
 ) -> str | None:
-    if record.get("error"):
+    if record.get("error") is not None:
         return "extraction error"
     if record.get("prompt_sha256") != prompt_sha:
         return "prompt changed"
@@ -112,9 +114,16 @@ def load_cache(path) -> dict[str, dict]:
     for line in path.read_text().splitlines():
         if not line.strip():
             continue
-        record = json.loads(line)
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
         current = cache.get(record["experience_id"])
-        if "error" in record and current is not None and "error" not in current:
+        if (
+            record.get("error") is not None
+            and current is not None
+            and current.get("error") is None
+        ):
             continue
         cache[record["experience_id"]] = record
     return cache
