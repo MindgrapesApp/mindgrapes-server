@@ -647,8 +647,11 @@ docker compose exec postgres dropdb -U $POSTGRES_USER brain_restore_test
 # The two lists must be identical (#137):
 grep -h -A1 "cron.schedule(" init/*.sql | grep -o "'[a-z-]*'" | tr -d "'" | sort
 docker compose exec -T postgres psql -U $POSTGRES_USER -d $POSTGRES_DB \
-  -tAc "select jobname from cron.job where active order by 1"
+  -tAc "select jobname from cron.job order by 1"
 ```
+
+Never add `--clean` to the drill's `pg_restore`: pointed at the live database
+it empties `cron.job` (hazard 1 under "Real restore" below).
 
 Counts must match the sidecar exactly; a mismatch means the backup is not
 trustworthy — investigate before relying on it. `pg_restore` prints a benign
@@ -671,6 +674,12 @@ database and swap:
   tables are untouched.
 - **Full**: the database is lost or corrupt. Recreates everything on a fresh
   volume.
+
+Restore only a dump taken at the schema the checkout builds. Objects the dump
+lacks (from a newer `init/` file) can block the `--clean` drops and abort the
+restore. For a full restore from an older dump, first check out the commit the
+dump was taken at, so the fresh volume matches it. Before a risky backfill,
+take the dump immediately beforehand with `./backup.sh`.
 
 Three hazards both paths guard against (#137):
 
@@ -711,6 +720,7 @@ grep -h -A1 "cron.schedule(" init/*.sql | grep -o "'[a-z-]*'" | tr -d "'" | sort
 cut -d'|' -f1 /tmp/cron.before                                                        # must match the line above
 docker compose stop web mcp consolidation
 psql_ -c "update cron.job set active = false"
+sleep 60   # pausing doesn't stop a run already in progress; let it finish
 ```
 
 If the job names don't match `init/` (a job is missing on a live database),
@@ -735,31 +745,31 @@ docker compose exec -T postgres sh -c "pg_restore --clean --if-exists \
 
 **3. Restore.** One transaction, stop at the first error: a failure leaves the
 data as it was, but cron stays paused and the writers stay stopped. On failure,
-run the first line of step 4 and `docker compose up -d web mcp consolidation`
-before investigating, or the brain stops consolidating with no error.
+run the cron re-enable line from step 4 and `docker compose up -d web mcp
+consolidation` before investigating, or the brain stops consolidating with no
+error.
 
 ```sh
 docker compose exec -T postgres pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
   --clean --if-exists --single-transaction --exit-on-error -L /tmp/restore.list "$D"
 ```
 
-**4. Verify, then resume.**
+**4. Verify, then resume.** Writers and cron stay off until the ledger check
+passes. `--no-deps` matters: without it, `compose run mcp` starts `web` first.
 
 ```sh
-psql_ -c "update cron.job set active = true where jobname = any(string_to_array('$ACTIVE', ','))"
-psql_ -tAc "select jobname, schedule, command, active from cron.job order by 1" | diff /tmp/cron.before - && echo cron OK
 cat "${DUMP%.dump}.counts.tsv"
 for t in brain.experiences brain.entities brain.claims auth.clients; do
   psql_ -tAc "select '$t', count(*) from $t"
 done
+docker compose run --rm --no-deps mcp brain_ledger status   # stop here on pending or drift
+psql_ -c "update cron.job set active = true where jobname = any(string_to_array('$ACTIVE', ','))"
+psql_ -tAc "select jobname, schedule, command, active from cron.job order by 1" | diff /tmp/cron.before - && echo cron OK
+docker compose up -d web mcp consolidation
 ```
 
 Counts must match the sidecar (`auth.clients` reflects live, not the dump, on
-the rollback path). The dump carries `brain.schema_migrations`, so run
-`docker compose run --rm mcp brain_ledger status` before
-`docker compose up -d web mcp consolidation`. If it reports pending or drift,
-stop: restoring a dump taken before a migration that the checkout has since
-applied has not been exercised. Take a fresh backup immediately afterwards.
+the rollback path). Take a fresh backup immediately afterwards.
 
 Both paths were exercised against a disposable cron-enabled Postgres on
 2026-12-03 (#137), with a dump at the same schema version as `init/`: `cron.job`
