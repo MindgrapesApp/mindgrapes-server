@@ -643,6 +643,11 @@ for t in brain.experiences brain.entities brain.claims auth.clients; do
 done
 # Clean up:
 docker compose exec postgres dropdb -U $POSTGRES_USER brain_restore_test
+# pg_cron: the scratch DB can't hold cron jobs, so check the live schedule instead.
+# The two lists must be identical (#137):
+grep -h -A1 "cron.schedule(" init/*.sql | grep -o "'[a-z-]*'" | tr -d "'" | sort
+docker compose exec -T postgres psql -U $POSTGRES_USER -d $POSTGRES_DB \
+  -tAc "select jobname from cron.job where active order by 1"
 ```
 
 Counts must match the sidecar exactly; a mismatch means the backup is not
@@ -656,13 +661,110 @@ and run the same steps.
 
 ### Real restore (disaster recovery)
 
-To restore into the live database: stop the brain writers (`docker compose stop
-mcp consolidation`), `restic restore latest --target /tmp/ob-restore` (then
-`find /tmp/ob-restore -name '*.dump'` — restic recreates the original absolute
-path under the target), then `pg_restore` that dump into a freshly-created
-database (or `--clean` an existing one). Re-run `init/05` (or `docker compose up`
-on a fresh volume) to re-establish the pg_cron schedules, then bring `mcp` and
-`consolidation` back up. Take a fresh backup immediately afterwards.
+Two paths, both into the live `$POSTGRES_DB`. It is the only database pg_cron runs
+in (`cron.database_name`), so never restore into a freshly-created side
+database and swap:
+
+- **Rollback**: the database is healthy but `brain.*` data must go back to a
+  dump (for example, undoing a bad backfill). Restores `brain.*` plus the
+  `public.thoughts` view only; extensions, `cron.*`, `auth.*` and the Django
+  tables are untouched.
+- **Full**: the database is lost or corrupt. Recreates everything on a fresh
+  volume.
+
+Three hazards both paths guard against (#137):
+
+1. `backup.sh` excludes the `cron` schema, but the dump still carries
+   `EXTENSION pg_cron`. A whole-dump `pg_restore --clean` drops and recreates the
+   extension, which **silently empties `cron.job`**. Never `--clean` the whole
+   dump; always restore through a `-L` list that omits pg_cron.
+2. `web`, `mcp` and `consolidation` all write `brain.*`, and so does pg_cron
+   itself (`brain-consolidate` runs every 5 minutes inside Postgres). Stop all
+   three containers **and** pause the cron jobs.
+3. `brain.*` cannot be restored with plain `-n brain --clean`: `public.thoughts`
+   (`init/08`) depends on `brain.experiences`, so the drop fails. The list below
+   includes the view so it is dropped first and recreated last.
+
+**0. Get the dump.** Local: `DUMP=$(ls -1t backups/*.dump | head -1)`.
+Offsite: `restic restore latest --target /tmp/ob-restore`, then `find
+/tmp/ob-restore -name '*.dump' -o -name '*.counts.tsv'` (restic recreates the
+original absolute path under the target), copy the dump **and** its
+`.counts.tsv` sidecar into `./backups/` so the container sees them at
+`/backups/`, and set `DUMP=backups/<name>.dump`. Then:
+
+```sh
+set -a; source .env; set +a
+D="/backups/$(basename "$DUMP")"
+psql_() { docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 "$@"; }
+```
+
+**Full path only: fresh volume.** `docker compose up -d postgres` on an empty
+volume. The init scripts build the schema and schedule every cron job; the
+restore below then replaces the data and leaves those jobs alone.
+
+**1. Snapshot cron, stop writers, pause cron.**
+
+```sh
+psql_ -tAc "select jobname, schedule, command, active from cron.job order by 1" > /tmp/cron.before
+ACTIVE=$(psql_ -tAc "select string_agg(jobname, ',') from cron.job where active")
+grep -h -A1 "cron.schedule(" init/*.sql | grep -o "'[a-z-]*'" | tr -d "'" | sort   # expected job names
+cut -d'|' -f1 /tmp/cron.before                                                        # must match the line above
+docker compose stop web mcp consolidation
+psql_ -c "update cron.job set active = false"
+```
+
+If the job names don't match `init/` (a job is missing on a live database),
+re-run that file's `cron.schedule` block from `init/` before continuing, not
+the whole file.
+
+**2. Build the restore list and check it.**
+
+```sh
+# Rollback: brain.* + public.thoughts only.
+docker compose exec -T postgres sh -c "pg_restore -l '$D' \
+  | grep -E '^[0-9]+; [0-9]+ [0-9]+ [A-Z ]+ brain |VIEW public thoughts ' \
+  | grep -v 'SCHEMA - brain' > /tmp/restore.list"
+# Full: everything except the pg_cron extension and its comment.
+docker compose exec -T postgres sh -c "pg_restore -l '$D' \
+  | grep -v 'EXTENSION - pg_cron\|COMMENT - EXTENSION pg_cron' > /tmp/restore.list"
+
+# Guard: must print 0.
+docker compose exec -T postgres sh -c "pg_restore --clean --if-exists \
+  -L /tmp/restore.list -f - '$D' | grep -cE 'EXTENSION.*pg_cron|cron\.job'"
+```
+
+**3. Restore.** One transaction, stop at the first error: a failure leaves the
+data as it was, but cron stays paused and the writers stay stopped. On failure,
+run the first line of step 4 and `docker compose up -d web mcp consolidation`
+before investigating, or the brain stops consolidating with no error.
+
+```sh
+docker compose exec -T postgres pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+  --clean --if-exists --single-transaction --exit-on-error -L /tmp/restore.list "$D"
+```
+
+**4. Verify, then resume.**
+
+```sh
+psql_ -c "update cron.job set active = true where jobname = any(string_to_array('$ACTIVE', ','))"
+psql_ -tAc "select jobname, schedule, command, active from cron.job order by 1" | diff /tmp/cron.before - && echo cron OK
+cat "${DUMP%.dump}.counts.tsv"
+for t in brain.experiences brain.entities brain.claims auth.clients; do
+  psql_ -tAc "select '$t', count(*) from $t"
+done
+```
+
+Counts must match the sidecar (`auth.clients` reflects live, not the dump, on
+the rollback path). The dump carries `brain.schema_migrations`, so run
+`docker compose run --rm mcp brain_ledger status` before
+`docker compose up -d web mcp consolidation`. If it reports pending or drift,
+stop: restoring a dump taken before a migration that the checkout has since
+applied has not been exercised. Take a fresh backup immediately afterwards.
+
+Both paths were exercised against a disposable cron-enabled Postgres on
+2026-12-03 (#137), with a dump at the same schema version as `init/`: `cron.job`
+identical before and after, counts matching the sidecar, mutated
+`brain.claims` / `brain.claim_sources` reverted by the rollback.
 
 ## Schema migrations & boot gate (#91; ported to Python in #115)
 
