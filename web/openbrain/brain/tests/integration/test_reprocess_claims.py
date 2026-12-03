@@ -8,6 +8,8 @@ import pytest
 from django.db import connection
 
 from openbrain.brain.consolidation import CONSOLIDATION_EXTRACTED_BY, UNREVIEWED_SUFFIX
+from openbrain.brain.nlp.surfaces import Verdict
+from openbrain.brain.services import reprocess as reprocess_module
 from openbrain.brain.services.claim_writer import (
     new_accumulator,
     write_claim_for_experience,
@@ -20,10 +22,13 @@ from openbrain.brain.services.entities import (
 )
 from openbrain.brain.services.reprocess import (
     IneligibleIds,
+    _retract_claims_on_cursor,
+    extraction_record,
     key_claims,
     load_repoints,
     load_tombstones,
     parse_ids,
+    reprocess_experience,
     select_experiences,
 )
 
@@ -651,3 +656,369 @@ def test_load_repoints_excludes_surface_form_and_reprocess_events():
             )
 
     assert _repoints(x) == {}
+
+
+RUN_ID = "20261203T000000Z-beef"
+CREATED_BY = f"reprocess:{RUN_ID}"
+
+
+def _keep_all(name, kind):
+    return Verdict(action="keep", surface=name, reason="itest")
+
+
+def _cached(subject, subject_kind, obj, object_kind, predicate="works_at"):
+    return {**_claim(subject, subject_kind, obj, object_kind), "predicate": predicate}
+
+
+def _record(experience_id, claims):
+    content = _scalar(
+        "select content from brain.experiences where id=%s::uuid", [experience_id]
+    )
+    return extraction_record(experience_id, content, claims=claims)
+
+
+def _reprocess(experience_id, claims, *, dry_run=False, **kwargs):
+    return reprocess_experience(
+        experience_id,
+        record=_record(experience_id, claims),
+        review_surface=_keep_all,
+        run_id=RUN_ID,
+        dry_run=dry_run,
+        **kwargs,
+    )
+
+
+def _brain_counts(experience_id):
+    return {
+        "claims": _scalar("select count(*) from brain.claims"),
+        "claim_sources": _scalar("select count(*) from brain.claim_sources"),
+        "entities": _scalar("select count(*) from brain.entities"),
+        "disambiguations": _scalar("select count(*) from brain.disambiguations"),
+        "merge_candidates": _scalar("select count(*) from brain.merge_candidates"),
+        "correction_events": _scalar("select count(*) from brain.correction_events"),
+        "aliases": _scalar(
+            "select coalesce(sum(cardinality(aliases)), 0) from brain.entities"
+        ),
+        "mentions": _scalar("select count(*) from brain.mentions"),
+        "status": _scalar(
+            "select consolidation_status::text from brain.experiences "
+            "where id=%s::uuid",
+            [experience_id],
+        ),
+    }
+
+
+def _polarity(claim_id):
+    return _scalar(
+        "select polarity::text from brain.claims where id=%s::uuid", [claim_id]
+    )
+
+
+def _events(target_id, created_by=CREATED_BY):
+    with connection.cursor() as cur:
+        cur.execute(
+            "select target_kind, before, after, reason from brain.correction_events "
+            "where target_id=%s::uuid and created_by=%s order by created_at, id",
+            [target_id, created_by],
+        )
+        return cur.fetchall()
+
+
+def _manifest(experience_id):
+    rows = [e for e in _events(experience_id) if e[0] == "experience"]
+    assert len(rows) == 1
+    _, before, after, reason = rows[0]
+    as_dict = lambda v: json.loads(v) if isinstance(v, str) else v  # noqa: E731
+    return as_dict(before), as_dict(after), reason
+
+
+def _v4_sources(experience_id):
+    with connection.cursor() as cur:
+        cur.execute(
+            "select cs.claim_id::text, cs.extracted_by from brain.claim_sources cs "
+            "join brain.claims c on c.id = cs.claim_id "
+            "where cs.experience_id=%s::uuid and cs.extracted_by not like %s",
+            [experience_id, "%-consolidation-v3"],
+        )
+        return cur.fetchall()
+
+
+def _entity_snapshot():
+    with connection.cursor() as cur:
+        cur.execute("select id::text, merged_into::text from brain.entities")
+        return dict(cur.fetchall())
+
+
+def test_dry_run_writes_nothing():
+    _seed_entity("Zorptangle")
+    _seed_entity("Jon Zorptangle")
+    exp = _seed_experience(status="complete")
+    older = _seed_claim(exp, _seed_entity("Hyldrecht Avanzo"), V3)
+    before = _brain_counts(exp)
+
+    report = _reprocess(
+        exp,
+        [
+            _cached("Qwxplorb Ninefold", "person", "Qwxplorb Gadgetry", "concept"),
+            _cached("Vorptangle", "person", "Qwxplorb Gadgetry", "concept"),
+            _cached("John Zorptangle", "person", "Qwxplorb Gadgetry", "concept"),
+        ],
+        dry_run=True,
+    )
+
+    assert _brain_counts(exp) == before
+    assert _polarity(older) == "asserted"
+    assert report["status"] == "previewed"
+    assert report["v4_claims"] == 3
+    assert report["counters"]["entities_created_for_objects"] == 1
+    assert report["counters"]["provisional_binds_queued"] == 1
+    assert len(report["entities_created"]) == 2
+    assert {c["subject"] for c in report["new"]} == {
+        "Qwxplorb Ninefold",
+        "Zorptangle",
+        "Jon Zorptangle",
+    }
+    assert report["retracted_claim_ids"] == [older]
+    assert [c["subject"] for c in report["dropped"]] == ["Hyldrecht Avanzo"]
+
+
+def test_apply_suppresses_human_retracted_claim():
+    exp = _seed_experience(status="complete")
+    subject = _seed_entity("Qwxplorb Ninefold")
+    _seed_mention(exp, subject, "Qwxplorb Ninefold")
+    claim = _seed_claim(exp, subject, V3)
+    retract_claim(claim, "misread")
+
+    report = _reprocess(
+        exp, [_cached("Qwxplorb Ninefold", "person", "Qwxplorb Holdings", "concept")]
+    )
+
+    assert report["status"] == "applied"
+    assert report["counters"]["claims_suppressed"] == 1
+    assert report["v4_claims"] == 0
+    assert report["suppressed"] == [
+        {
+            "subject": "Qwxplorb Ninefold",
+            "predicate": "works_at",
+            "predicate_detail": None,
+            "object": "Qwxplorb Holdings",
+        }
+    ]
+    assert _v4_sources(exp) == []
+
+
+def test_apply_suppresses_retraction_on_merged_subject():
+    exp = _seed_experience(status="complete")
+    loser = _seed_entity("Qwxplorb Ninefold")
+    winner = _seed_entity("Qwxplorb Ninefold Senior")
+    claim = _seed_claim(exp, loser, V3)
+    retract_claim(claim, "misread")
+    merge_entities(loser, winner, reason="itest")
+    _seed_mention(exp, winner, "Qwxplorb Ninefold")
+
+    report = _reprocess(
+        exp, [_cached("Qwxplorb Ninefold", "person", "Qwxplorb Holdings", "concept")]
+    )
+
+    assert report["counters"]["claims_suppressed"] == 1
+    assert report["v4_claims"] == 0
+    assert _v4_sources(exp) == []
+
+
+def test_apply_replays_split_repoint():
+    source = _seed_entity("Zorptangle")
+    exp = _seed_experience(status="complete")
+    _seed_claim(exp, source, V3)
+    split = split_claims(source, exp, into={"canonical_name": "Qwxplorb Target"})
+    target = split["target_entity_id"]
+    pending = _scalar(
+        "select count(*) from brain.disambiguations where status = 'pending'"
+    )
+
+    report = _reprocess(
+        exp, [_cached("Vorptangle", "person", "Qwxplorb Holdings", "concept")]
+    )
+
+    assert report["status"] == "applied"
+    [(claim_id, _)] = _v4_sources(exp)
+    assert (
+        _scalar(
+            "select subject_id::text from brain.claims where id=%s::uuid", [claim_id]
+        )
+        == target
+    )
+    assert (
+        _scalar("select count(*) from brain.disambiguations where status = 'pending'")
+        == pending
+    )
+    assert report["counters"]["provisional_binds_queued"] == 0
+
+
+def test_apply_cutover_semantics():
+    _seed_entity("Jon Zorptangle")
+    exp = _seed_experience(status="complete")
+    other = _seed_experience(status="complete")
+    seeded = _seed_experience(status="complete")
+    person = _seed_entity("Qwxplorb Ninefold")
+    org = _seed_entity("Qwxplorb Holdings", kind="org")
+    _seed_mention(exp, person, "Qwxplorb Ninefold")
+    _seed_mention(exp, org, "Qwxplorb Holdings")
+    matching = _seed_claim(exp, person, V3, object_entity_id=org)
+    dropped = _seed_claim(
+        exp, person, V3, predicate="lives_in", object_literal="Qwxplorb Flats"
+    )
+    shared = _seed_claim(
+        exp, person, V3, predicate="likes", object_literal="Qwxplorb Tea"
+    )
+    _add_source(shared, other, V3)
+    kept = _seed_claim(
+        exp, person, V3, predicate="knows", object_literal="Qwxplorb Keeper"
+    )
+    untouched = _seed_claim(seeded, person, "seed:week-in-the-life")
+    counts = _brain_counts(exp)
+    entities_before = _entity_snapshot()
+
+    report = _reprocess(
+        exp,
+        [
+            _cached("Qwxplorb Ninefold", "person", "Qwxplorb Holdings", "org"),
+            _cached("John Zorptangle", "person", "Qwxplorb Gadgetry", "concept"),
+        ],
+        keep_claim_ids=frozenset({kept}),
+    )
+
+    assert report["status"] == "applied"
+    assert sorted(report["retracted_claim_ids"]) == sorted([matching, dropped])
+    for claim_id in (matching, dropped):
+        assert _polarity(claim_id) == "retracted"
+        assert len(_events(claim_id)) == 1
+    v4 = _v4_sources(exp)
+    assert len(v4) == 2
+    assert {stamp for _, stamp in v4} == {CONSOLIDATION_EXTRACTED_BY}
+    assert _polarity(untouched) == "asserted"
+    assert _events(untouched) == []
+    assert _polarity(shared) == "asserted"
+    assert [c["predicate"] for c in report["shared"]] == ["likes"]
+    assert _polarity(kept) == "asserted"
+    assert [c["object"] for c in report["kept"]] == ["Qwxplorb Holdings"]
+    assert [c["subject"] for c in report["new"]] == ["Jon Zorptangle"]
+
+    before, after, reason = _manifest(exp)
+    assert reason == "v4 reprocess manifest (#131)"
+    assert sorted(before["older_claim_ids"]) == sorted(
+        [matching, dropped, shared, kept]
+    )
+    assert sorted(after["v4_claim_ids"]) == sorted(c for c, _ in v4)
+    assert sorted(after["retracted_claim_ids"]) == sorted([matching, dropped])
+    assert after["kept_claim_ids"] == [kept]
+    assert after["disambiguation_tokens"] == []
+
+    after_counts = _brain_counts(exp)
+    assert after_counts["status"] == "complete"
+    assert after_counts["claims"] >= counts["claims"]
+    assert after_counts["claim_sources"] >= counts["claim_sources"]
+
+    entities_after = _entity_snapshot()
+    assert {k: entities_after[k] for k in entities_before} == entities_before
+    created = set(entities_after) - set(entities_before)
+    assert created
+    assert created == set(after["entities_created"])
+    assert created == set(report["entities_created"])
+
+
+def test_apply_is_atomic_when_retract_fails(monkeypatch, caplog):
+    exp = _seed_experience(status="complete")
+    person = _seed_entity("Qwxplorb Ninefold")
+    _seed_mention(exp, person, "Qwxplorb Ninefold")
+    older = _seed_claim(
+        exp, person, V3, predicate="lives_in", object_literal="Qwxplorb Flats"
+    )
+
+    def explode(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(
+        reprocess_module, "_retract_claims_on_cursor", explode, raising=True
+    )
+
+    with caplog.at_level("WARNING", logger="openbrain.brain.services.reprocess"):
+        report = _reprocess(
+            exp,
+            [_cached("Qwxplorb Ninefold", "person", "Qwxplorb Holdings", "concept")],
+        )
+
+    assert report["status"] == "skipped"
+    assert report["reason"] == "write failed: RuntimeError"
+    assert [r.getMessage() for r in caplog.records] == [
+        f"reprocess: {exp} write failed (RuntimeError)"
+    ]
+    assert _v4_sources(exp) == []
+    assert _polarity(older) == "asserted"
+    assert _events(exp) == []
+
+
+def test_content_changed_under_lock_skips():
+    exp = _seed_experience(status="complete")
+    older = _seed_claim(exp, _seed_entity("Qwxplorb Ninefold"), V3)
+    record = _record(exp, [])
+    with connection.cursor() as cur:
+        cur.execute(
+            "update brain.experiences set content = 'edited' where id=%s::uuid", [exp]
+        )
+    counts = _brain_counts(exp)
+
+    report = reprocess_experience(
+        exp, record=record, review_surface=_keep_all, run_id=RUN_ID, dry_run=False
+    )
+
+    assert report["status"] == "skipped"
+    assert report["reason"] == "content changed"
+    assert _brain_counts(exp) == counts
+    assert _polarity(older) == "asserted"
+
+
+def test_not_eligible_under_lock_skips():
+    exp = _seed_experience(status="pending")
+    counts = _brain_counts(exp)
+
+    report = _reprocess(exp, [])
+
+    assert report["status"] == "skipped"
+    assert report["reason"] == "not eligible"
+    assert _brain_counts(exp) == counts
+
+
+def test_apply_zero_v4_claims_retracts_and_flags():
+    exp = _seed_experience(status="complete")
+    older = _seed_claim(exp, _seed_entity("Qwxplorb Ninefold"), V3)
+
+    report = _reprocess(exp, [])
+
+    assert report["status"] == "applied"
+    assert report["v4_claims"] == 0
+    assert report["retracted_claim_ids"] == [older]
+    assert _polarity(older) == "retracted"
+    _, after, _ = _manifest(exp)
+    assert after["v4_claim_ids"] == []
+    assert after["retracted_claim_ids"] == [older]
+
+
+def test_retract_claims_on_cursor_skips_already_retracted():
+    exp = _seed_experience(status="complete")
+    subject = _seed_entity("Qwxplorb Ninefold")
+    asserted = _seed_claim(exp, subject, V3, predicate="works_at")
+    denied = _seed_claim(exp, subject, V3, predicate="likes", polarity="denied")
+    retracted = _seed_claim(exp, subject, V3, predicate="knows", polarity="retracted")
+
+    with connection.cursor() as cur:
+        changed = _retract_claims_on_cursor(
+            cur, [asserted, denied, retracted], reason="r", created_by=CREATED_BY
+        )
+
+    assert sorted(changed) == sorted([asserted, denied])
+    assert _polarity(denied) == "retracted"
+    assert _events(retracted) == []
+    [(_, before, after, reason)] = _events(denied)
+    before = json.loads(before) if isinstance(before, str) else before
+    assert before == {"polarity": "denied"}
+    assert reason == "r"
