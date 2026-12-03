@@ -16,3 +16,6 @@ __pycache__/
 
 # Playwright MCP scratch output (browser snapshots, console logs)
 .playwright-mcp/
+
+# Reprocess cache and reports hold claim text (personal data)
+reprocess/

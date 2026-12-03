@@ -120,6 +120,35 @@ services:
       timeout: 3s
       retries: 5
 
+  # Claims reprocess (#131): the worker image (spaCy en_core_web_trf, as in
+  # production) run against the restored dump. Profile-gated so a plain `up`
+  # never starts it; run it with `run --rm reprocess reprocess_claims ...`.
+  reprocess:
+    build:
+      context: ./web
+      dockerfile: Dockerfile.dev
+      target: worker
+      args:
+        SPACY_MODEL: en_core_web_trf
+    image: openbrain-worker:staging
+    container_name: openbrain-staging-reprocess
+    profiles: ["reprocess"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env.dev
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.docker
+      DATABASE_URL: postgres://openbrain:devpassword@postgres:5432/openbrain_dev
+      SPACY_MODEL: en_core_web_trf
+    volumes:
+      - ./web:/app
+      - /app/.venv
+      - ./init:/init:ro
+      - ./reprocess:/reprocess
+    entrypoint: ["python", "manage.py"]
+
   caddy:
     image: caddy:2-alpine
     container_name: openbrain-staging-caddy
