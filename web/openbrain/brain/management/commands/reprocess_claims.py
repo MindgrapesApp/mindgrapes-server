@@ -1,6 +1,7 @@
 # ABOUTME: Management command re-running claim extraction for older-stamped experiences (#131).
 # ABOUTME: Extracts once to a JSONL cache, then replays it under spaCy review as a dry run or apply.
 import logging
+import uuid
 from pathlib import Path
 
 from django.conf import settings
@@ -52,8 +53,8 @@ class Command(BaseCommand):
             "--report",
             metavar="PATH",
             help=(
-                "JSONL report for a replay; must not already exist. Name it after "
-                "the run id, e.g. reprocess/<run-id>-apply.jsonl."
+                "JSONL report for a replay; the file must not already exist. Use a "
+                "dated name, e.g. reprocess/dryrun-YYYYMMDD.jsonl."
             ),
         )
         parser.add_argument(
@@ -95,6 +96,8 @@ class Command(BaseCommand):
 
         if not options["skip_boot_gate"]:
             self._boot_gate()
+        # AC 64: spaCy is required at startup in every mode, so --extract-to builds
+        # the reviewer too and discards it.
         review = self._load_review()
 
         older_stamps = frozenset(options["older_stamp"])
@@ -146,13 +149,7 @@ class Command(BaseCommand):
                 raise CommandError("--ids resolved to no experience ids")
         keep_claim_ids = frozenset()
         if options["keep_claims"] is not None:
-            # parse_ids would read a missing path as one bogus id, silently
-            # retracting claims the owner asked to keep.
-            if not Path(options["keep_claims"]).is_file():
-                raise CommandError(
-                    f"--keep-claims {options['keep_claims']} is not a readable file"
-                )
-            keep_claim_ids = frozenset(parse_ids(options["keep_claims"]))
+            keep_claim_ids = _parse_keep_claims(options["keep_claims"])
         if extract_to and not settings.OPENROUTER_API_KEY:
             self.stderr.write(
                 self.style.ERROR(
@@ -268,3 +265,25 @@ def _validate_replay_paths(extractions, report):
         raise CommandError(f"--report {report}: report file exists; choose a new path")
     if not Path(report).parent.is_dir():
         raise CommandError(f"--report {report}: its directory does not exist")
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _parse_keep_claims(path) -> frozenset[str]:
+    # parse_ids would read a missing path as one bogus id, and a typo matches no
+    # claim, silently retracting claims the owner asked to keep.
+    if not Path(path).is_file():
+        raise CommandError(f"--keep-claims {path} is not a readable file")
+    ids = frozenset(parse_ids(path))
+    malformed = sorted(i for i in ids if not _is_uuid(i))
+    if malformed:
+        raise CommandError(
+            f"--keep-claims has lines that are not claim ids: {', '.join(malformed)}"
+        )
+    return ids

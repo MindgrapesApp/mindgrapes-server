@@ -169,3 +169,18 @@ def test_extract_to_requires_api_key(tmp_path):
     assert "OPENROUTER_API_KEY" in err.getvalue()
     assert "[nlp] FATAL" not in err.getvalue()
     assert not out.exists()
+
+
+def test_keep_claims_rejects_malformed_ids(tmp_path):
+    keep = tmp_path / "keep.txt"
+    keep.write_text("0b6f4c1e-5d0a-4a7e-9c55-1f2d3e4a5b6c\nnot-a-uuid\n")
+    with pytest.raises(CommandError, match="not-a-uuid"):
+        call_command(
+            "reprocess_claims",
+            "--extractions",
+            str(_cache_file(tmp_path)),
+            "--report",
+            str(tmp_path / "report.jsonl"),
+            "--keep-claims",
+            str(keep),
+        )
