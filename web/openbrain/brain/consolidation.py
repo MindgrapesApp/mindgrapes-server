@@ -31,6 +31,10 @@ MAX_CONSOLIDATION_ATTEMPTS = 3
 # v4 (#129) reviews extracted entity names with spaCy before binding, so v4
 # claims can differ from v3 ones on the same experience even with the same prompt.
 CONSOLIDATION_EXTRACTED_BY = "anthropic/claude-haiku-4.5-consolidation-v4"
+# Claims written when the spaCy review did not run (no reviewer, or it raised)
+# carry this suffix, so they can be found and reprocessed without the logs.
+UNREVIEWED_SUFFIX = "-unreviewed"
+CONSOLIDATION_UNREVIEWED_EXTRACTED_BY = CONSOLIDATION_EXTRACTED_BY + UNREVIEWED_SUFFIX
 
 
 def decide_after_failure(
@@ -160,6 +164,8 @@ def handle_notification(
             )
         spacy_ms = (time.perf_counter() - started) * 1000
 
+    if review_surface is None:
+        extracted_by += UNREVIEWED_SUFFIX
     acc = new_accumulator()
     acc["spacy_ms"] = round(spacy_ms)
     try:
