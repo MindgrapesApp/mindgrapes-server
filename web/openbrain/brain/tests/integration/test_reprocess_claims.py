@@ -1,14 +1,30 @@
 # ABOUTME: Integration tests for the claim writer's repoint and skip hooks (#131).
 # ABOUTME: Run against the real brain.* schema inside a rolled-back transaction.
 
+import json
 import uuid
 
 import pytest
 from django.db import connection
 
+from openbrain.brain.consolidation import CONSOLIDATION_EXTRACTED_BY, UNREVIEWED_SUFFIX
 from openbrain.brain.services.claim_writer import (
     new_accumulator,
     write_claim_for_experience,
+)
+from openbrain.brain.services.entities import (
+    merge_entities,
+    retract_claim,
+    split_claims,
+    split_entity,
+)
+from openbrain.brain.services.reprocess import (
+    IneligibleIds,
+    key_claims,
+    load_repoints,
+    load_tombstones,
+    parse_ids,
+    select_experiences,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("brain_write_txn")]
@@ -22,13 +38,15 @@ def _scalar(sql, params=None):
         return cur.fetchone()[0]
 
 
-def _seed_experience():
+def _seed_experience(status="pending", captured_at=None):
     eid = str(uuid.uuid4())
     with connection.cursor() as cur:
         cur.execute(
-            "insert into brain.experiences (id, content, owner, visibility) "
-            "values (%s::uuid, %s, %s, %s::brain.visibility)",
-            [eid, "reprocess hook seed", "itest", "private"],
+            "insert into brain.experiences "
+            "(id, content, owner, visibility, consolidation_status, captured_at) "
+            "values (%s::uuid, %s, %s, %s::brain.visibility, "
+            "%s::brain.consolidation_status, coalesce(%s::timestamptz, now()))",
+            [eid, "reprocess hook seed", "itest", "private", status, captured_at],
         )
     return eid
 
@@ -225,3 +243,408 @@ def test_entities_created_records_mint_and_auto_merge():
         _scalar("select canonical_name from brain.entities where id=%s::uuid", [minted])
         == "Qwxplorb Ninefold"
     )
+
+
+V3 = "anthropic/claude-haiku-4.5-consolidation-v3"
+MIGRATION_STAMP = "anthropic/claude-haiku-4.5-migration-v1"
+
+
+def _seed_claim(
+    experience_id,
+    subject_id,
+    stamp,
+    *,
+    polarity="asserted",
+    predicate="works_at",
+    object_entity_id=None,
+    object_literal="Qwxplorb Holdings",
+):
+    cid = str(uuid.uuid4())
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.claims (id, subject_id, predicate, object_entity_id, "
+            "object_literal, polarity) values (%s::uuid, %s::uuid, %s, %s::uuid, %s, "
+            "%s::brain.polarity)",
+            [
+                cid,
+                subject_id,
+                predicate,
+                object_entity_id,
+                None if object_entity_id else object_literal,
+                polarity,
+            ],
+        )
+        cur.execute(
+            "insert into brain.claim_sources "
+            "(claim_id, experience_id, support_kind, extracted_by) "
+            "values (%s::uuid, %s::uuid, 'verbatim', %s)",
+            [cid, experience_id, stamp],
+        )
+    return cid
+
+
+def _add_source(claim_id, experience_id, stamp):
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.claim_sources "
+            "(claim_id, experience_id, support_kind, extracted_by) "
+            "values (%s::uuid, %s::uuid, 'verbatim', %s)",
+            [claim_id, experience_id, stamp],
+        )
+
+
+def _write_manifest(experience_id, created_by="reprocess:20261203T000000Z-abcd"):
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.correction_events "
+            "(target_kind, target_id, before, after, created_by) "
+            "values ('experience', %s::uuid, '{}'::jsonb, '{}'::jsonb, %s)",
+            [experience_id, created_by],
+        )
+
+
+def _supersede(old_id, new_id):
+    with connection.cursor() as cur:
+        cur.execute(
+            "update brain.experiences set superseded_by = %s::uuid where id = %s::uuid",
+            [new_id, old_id],
+        )
+
+
+def _selected(**kwargs):
+    with connection.cursor() as cur:
+        return select_experiences(cur, **kwargs)
+
+
+def _older_experience(status="complete", captured_at=None):
+    exp = _seed_experience(status=status, captured_at=captured_at)
+    subject = _seed_entity("Qwxplorb Ninefold")
+    _seed_claim(exp, subject, V3)
+    return exp
+
+
+def test_select_experiences_default_rules():
+    older = _older_experience()
+    zero = _seed_experience(status="complete")
+    pending = _older_experience(status="pending")
+    superseded = _older_experience()
+    _supersede(superseded, zero)
+    deleted = _older_experience()
+    with connection.cursor() as cur:
+        cur.execute(
+            "update brain.experiences set deleted_at = now() where id = %s::uuid",
+            [deleted],
+        )
+
+    selected = _selected()
+
+    assert older in selected
+    assert zero in selected
+    assert pending not in selected
+    assert superseded not in selected
+    assert deleted not in selected
+
+
+def test_select_experiences_orders_and_limits_by_captured_at():
+    later = _older_experience(captured_at="2001-01-02T00:00:00Z")
+    earlier = _older_experience(captured_at="2001-01-01T00:00:00Z")
+
+    assert _selected(ids=[later, earlier]) == [earlier, later]
+    assert _selected(ids=[later, earlier], limit=1) == [earlier]
+
+
+def test_select_experiences_skips_manifest():
+    applied = _seed_experience(status="complete")
+    fresh = _seed_experience(status="complete")
+    _write_manifest(applied)
+    _write_manifest(fresh, created_by="mcp:update_experience")
+
+    selected = _selected()
+
+    assert applied not in selected
+    assert fresh in selected
+
+
+def test_select_experiences_unreviewed():
+    unreviewed = _seed_experience(status="complete")
+    _seed_claim(
+        unreviewed,
+        _seed_entity("Qwxplorb Ninefold"),
+        CONSOLIDATION_EXTRACTED_BY + UNREVIEWED_SUFFIX,
+    )
+    older = _older_experience()
+    retracted_only = _older_experience()
+    _seed_claim(
+        retracted_only,
+        _seed_entity("Qwxplorb Ninefold"),
+        CONSOLIDATION_EXTRACTED_BY + UNREVIEWED_SUFFIX,
+        polarity="retracted",
+    )
+
+    default = _selected()
+    narrowed = _selected(unreviewed=True)
+
+    assert unreviewed in default and older in default
+    assert unreviewed in narrowed
+    assert older not in narrowed
+    assert retracted_only not in narrowed
+
+
+def test_select_experiences_superseded_id_raises():
+    eligible = _older_experience()
+    superseded = _older_experience()
+    _supersede(superseded, eligible)
+    events = _scalar("select count(*) from brain.correction_events")
+
+    with pytest.raises(IneligibleIds) as exc:
+        _selected(ids=[eligible, superseded])
+
+    assert exc.value.ids == [superseded]
+    assert _scalar("select count(*) from brain.correction_events") == events
+
+
+def test_select_experiences_malformed_and_unknown_ids_are_ineligible():
+    eligible = _older_experience()
+    unknown = str(uuid.uuid4())
+
+    with pytest.raises(IneligibleIds) as exc:
+        _selected(ids=[eligible, unknown, "not-a-uuid"])
+
+    assert exc.value.ids == [unknown, "not-a-uuid"]
+
+
+def test_selection_excludes_seed_and_exact_v4():
+    older = _older_experience()
+    seeded = _seed_experience(status="complete")
+    _seed_claim(seeded, _seed_entity("Qwxplorb Ninefold"), "seed:week-in-the-life")
+    v4 = _older_experience()
+    _seed_claim(v4, _seed_entity("Qwxplorb Ninefold"), CONSOLIDATION_EXTRACTED_BY)
+    unstamped = _older_experience()
+    _seed_claim(unstamped, _seed_entity("Qwxplorb Ninefold"), None)
+    retracted_v4 = _older_experience()
+    _seed_claim(
+        retracted_v4,
+        _seed_entity("Qwxplorb Ninefold"),
+        CONSOLIDATION_EXTRACTED_BY,
+        polarity="retracted",
+    )
+
+    selected = _selected()
+
+    assert older in selected
+    assert retracted_v4 in selected
+    assert seeded not in selected
+    assert v4 not in selected
+    assert unstamped not in selected
+    with pytest.raises(IneligibleIds) as exc:
+        _selected(ids=[older, seeded])
+    assert exc.value.ids == [seeded]
+
+
+def test_selection_judges_only_the_source_on_x():
+    shared = _older_experience()
+    other = _seed_experience(status="complete")
+    claim = _seed_claim(
+        other, _seed_entity("Qwxplorb Ninefold"), "seed:week-in-the-life"
+    )
+    _add_source(claim, shared, V3)
+
+    selected = _selected()
+
+    assert shared in selected
+    assert other not in selected
+
+
+def test_older_stamp_extra_includes_migration_stamp():
+    migrated = _seed_experience(status="complete")
+    _seed_claim(migrated, _seed_entity("Qwxplorb Ninefold"), MIGRATION_STAMP)
+
+    assert migrated not in _selected()
+    assert migrated in _selected(older_stamps=frozenset({MIGRATION_STAMP}))
+
+
+def test_select_experiences_ids_normalized(tmp_path):
+    a = _older_experience(captured_at="2001-01-01T00:00:00Z")
+    b = _older_experience(captured_at="2001-01-02T00:00:00Z")
+
+    from_list = parse_ids(f" {b} , {a.upper()},{b},, ")
+    ids_file = tmp_path / "ids.txt"
+    ids_file.write_text(f"{a}\n {b} \n\n{a}\n")
+    from_file = parse_ids(str(ids_file))
+
+    assert from_list == [b, a]
+    assert from_file == [a, b]
+    assert _selected(ids=from_list) == [a, b]
+
+
+def test_key_claims_merged_subject_keys_to_survivor():
+    loser = _seed_entity("Qwxplorb Loser")
+    winner = _seed_entity("Qwxplorb Winner")
+    obj = _seed_entity("Qwxplorb Object", kind="org")
+    obj_winner = _seed_entity("Qwxplorb Object Winner", kind="org")
+    merge_entities(loser, winner, reason="itest")
+    merge_entities(obj, obj_winner, reason="itest")
+    rows = [
+        {
+            "claim_id": "c-1",
+            "subject_id": loser,
+            "predicate": "works_at",
+            "predicate_detail": None,
+            "object_entity_id": obj,
+            "object_literal": None,
+        },
+        {
+            "subject_id": winner,
+            "predicate": "likes",
+            "predicate_detail": "Mostly",
+            "object_entity_id": None,
+            "object_literal": "tea",
+        },
+    ]
+
+    with connection.cursor() as cur:
+        entity_keyed, literal_keyed = key_claims(cur, rows)
+
+    assert entity_keyed["claim_id"] == "c-1"
+    assert entity_keyed["subject_survivor"] == winner
+    assert entity_keyed["object_survivor"] == obj_winner
+    assert "Qwxplorb Object Winner" in entity_keyed["object_names"]
+    assert "claim_id" not in literal_keyed
+    assert literal_keyed["subject_survivor"] == winner
+    assert literal_keyed["object_survivor"] is None
+    assert literal_keyed["object_literal"] == "tea"
+    assert literal_keyed["predicate_detail"] == "Mostly"
+    assert not literal_keyed["object_names"]
+
+
+def _retraction_event(claim_id, created_by, reason=None):
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.correction_events "
+            "(target_kind, target_id, before, after, reason, created_by) "
+            "values ('claim', %s::uuid, '{\"polarity\": \"asserted\"}'::jsonb, "
+            '\'{"polarity": "retracted"}\'::jsonb, %s, %s)',
+            [claim_id, reason, created_by],
+        )
+
+
+def _tombstone_ids(experience_id):
+    with connection.cursor() as cur:
+        return {t["claim_id"] for t in load_tombstones(cur, experience_id)}
+
+
+def test_load_tombstones_ancestor_human_vs_machine_retraction():
+    x0 = _seed_experience(status="complete")
+    x = _seed_experience(status="complete")
+    _supersede(x0, x)
+    subject = _seed_entity("Qwxplorb Ninefold")
+    human = _seed_claim(x0, subject, V3, predicate="works_at")
+    machine = _seed_claim(x0, subject, V3, predicate="lives_in")
+    asserted = _seed_claim(x0, subject, V3, predicate="likes")
+    retract_claim(human, "misread", created_by="mcp:retract_claim")
+    retract_claim(
+        machine,
+        "auto-retract: source experience superseded",
+        created_by="mcp:update_experience",
+    )
+
+    with connection.cursor() as cur:
+        tombstones = load_tombstones(cur, x)
+
+    ids = {t["claim_id"] for t in tombstones}
+    assert human in ids
+    assert machine not in ids
+    assert asserted not in ids
+    keyed = next(t for t in tombstones if t["claim_id"] == human)
+    assert keyed["subject_survivor"] == subject
+    assert keyed["predicate"] == "works_at"
+
+
+def test_load_tombstones_sole_source_deleted_is_machine():
+    x = _seed_experience(status="complete")
+    subject = _seed_entity("Qwxplorb Ninefold")
+    claim = _seed_claim(x, subject, V3, polarity="retracted")
+    _retraction_event(
+        claim, "mcp:delete_experience", "auto-retract: sole source deleted"
+    )
+
+    assert claim not in _tombstone_ids(x)
+
+
+def test_load_tombstones_reprocess_retraction_is_not_a_tombstone():
+    x = _seed_experience(status="complete")
+    subject = _seed_entity("Qwxplorb Ninefold")
+    claim = _seed_claim(x, subject, V3, polarity="retracted")
+    _retraction_event(claim, "reprocess:run-x")
+
+    assert claim not in _tombstone_ids(x)
+
+
+def test_load_tombstones_without_event_or_creator_counts():
+    x = _seed_experience(status="complete")
+    subject = _seed_entity("Qwxplorb Ninefold")
+    legacy = _seed_claim(x, subject, V3, polarity="retracted", predicate="works_at")
+    anonymous = _seed_claim(x, subject, V3, polarity="retracted", predicate="likes")
+    _retraction_event(anonymous, None, None)
+
+    ids = _tombstone_ids(x)
+
+    assert legacy in ids
+    assert anonymous in ids
+
+
+def test_load_tombstones_ignores_unrelated_experience():
+    x = _seed_experience(status="complete")
+    other = _seed_experience(status="complete")
+    claim = _seed_claim(
+        other, _seed_entity("Qwxplorb Ninefold"), V3, polarity="retracted"
+    )
+
+    assert claim not in _tombstone_ids(x)
+
+
+def _repoints(experience_id):
+    with connection.cursor() as cur:
+        return load_repoints(cur, experience_id)
+
+
+def test_load_repoints_split_claims():
+    x = _seed_experience(status="complete")
+    other = _seed_experience(status="complete")
+    s = _seed_entity("Qwxplorb Subject")
+    _seed_claim(x, s, V3)
+    _seed_claim(other, s, V3)
+
+    result = split_claims(s, x, into={"canonical_name": "Qwxplorb Target"})
+
+    assert _repoints(x) == {s: result["target_entity_id"]}
+    assert _repoints(other) == {}
+
+
+def test_load_repoints_split_entity_experience_ids():
+    x = _seed_experience(status="complete")
+    s = _seed_entity("Qwxplorb Subject")
+    _seed_claim(x, s, V3)
+
+    result = split_entity(s, [x], into={"canonical_name": "Qwxplorb Target"})
+
+    assert _repoints(x) == {s: result["target_entity_id"]}
+
+
+def test_load_repoints_excludes_surface_form_and_reprocess_events():
+    x = _seed_experience(status="complete")
+    s = _seed_entity("Qwxplorb Subject")
+    t = _seed_entity("Qwxplorb Target")
+    with connection.cursor() as cur:
+        for before, created_by in (
+            ({"entity_id": s, "experience_id": x, "surface_form": "Q"}, "mcp:x"),
+            ({"entity_id": s, "experience_id": x}, "reprocess:run-x"),
+        ):
+            cur.execute(
+                "insert into brain.correction_events "
+                "(target_kind, target_id, before, after, created_by) "
+                "values ('entity', %s::uuid, %s::jsonb, %s::jsonb, %s)",
+                [s, json.dumps(before), json.dumps({"entity_id": t}), created_by],
+            )
+
+    assert _repoints(x) == {}
