@@ -158,7 +158,7 @@ def test_borderline_bind_queues_a_claim_sourced_question(monkeypatch):
     monkeypatch.setattr(
         claim_writer,
         "open_provisional_binding_on_cursor",
-        lambda _cursor, **kwargs: opened.update(kwargs),
+        lambda _cursor, **kwargs: opened.update(kwargs) or {"token": "tok-1"},
     )
     acc = new_accumulator()
 
@@ -210,6 +210,9 @@ def test_new_accumulator_shape():
         "claims_skipped_surface": 0,
         "open_loops_detected": 0,
         "spacy_ms": 0,
+        "claims_suppressed": 0,
+        "entities_created": [],
+        "disambiguation_tokens": [],
     }
 
 
@@ -272,7 +275,7 @@ def writer(monkeypatch):
     """claim_writer with binding and SQL stubbed; records what got bound."""
     bound = []
 
-    def _bind(_cursor, _eid, name, kind, _emb, _acc, bindings):
+    def _bind(_cursor, _eid, name, kind, _emb, _acc, bindings, _repoints=None):
         found = lookup_binding(bindings, name, kind) if bindings else None
         bound.append((name, kind, found))
         return found or f"new:{name}"
