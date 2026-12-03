@@ -23,12 +23,17 @@ from openbrain.brain.services.entities import (
 from openbrain.brain.services.reprocess import (
     IneligibleIds,
     _retract_claims_on_cursor,
+    exclusion_counts,
+    extract_to_file,
     extraction_record,
+    junk_candidates,
     key_claims,
+    load_cache,
     load_repoints,
     load_tombstones,
     parse_ids,
     reprocess_experience,
+    run_reprocess,
     select_experiences,
 )
 
@@ -1113,3 +1118,412 @@ def test_extraction_error_record_skips_without_writes():
     assert report["reason"] == "extraction error"
     assert _brain_counts(exp) == counts
     assert _polarity(older) == "asserted"
+
+
+def _set_content(experience_id, content):
+    with connection.cursor() as cur:
+        cur.execute(
+            "update brain.experiences set content = %s where id=%s::uuid",
+            [content, experience_id],
+        )
+
+
+def _review_keep_all(content):
+    return _keep_all
+
+
+def _run(tmp_path, cache, *, dry_run=False, review=_review_keep_all, **kwargs):
+    report_path = tmp_path / ("dry.jsonl" if dry_run else "apply.jsonl")
+    summary = run_reprocess(
+        cache=cache,
+        review=review,
+        run_id=RUN_ID,
+        dry_run=dry_run,
+        report_path=report_path,
+        **kwargs,
+    )
+    lines = [json.loads(line) for line in report_path.read_text().splitlines()]
+    assert lines[-1] == {"summary": summary}
+    return summary, {e["experience_id"]: e for e in lines[:-1]}
+
+
+def _cache(*records):
+    return {r["experience_id"]: r for r in records}
+
+
+def test_no_llm_call_outside_extract_to(tmp_path, monkeypatch):
+    calls = []
+
+    def stub(*args, **kwargs):
+        calls.append(args)
+        raise RuntimeError("no LLM in replay")
+
+    monkeypatch.setattr("openbrain.brain.extraction.claims.call_openrouter_json", stub)
+    a = _older_experience(captured_at="2001-01-01T00:00:00Z")
+    b = _older_experience(captured_at="2001-01-02T00:00:00Z")
+    cache = _cache(
+        _record(
+            a, [_cached("Qwxplorb Ninefold", "person", "Qwxplorb Gadgetry", "concept")]
+        ),
+        _record(b, []),
+    )
+
+    _, dry = _run(tmp_path, cache, dry_run=True, ids=[a, b])
+    _, applied = _run(tmp_path, cache, ids=[a, b])
+
+    assert {e["status"] for e in dry.values()} == {"previewed"}
+    assert set(dry) == {a, b}
+    assert {e["status"] for e in applied.values()} == {"applied"}
+    assert set(applied) == {a, b}
+    assert calls == []
+
+
+def test_writer_failure_isolated_to_one_experience(tmp_path, monkeypatch, caplog):
+    first = _older_experience(captured_at="2001-01-01T00:00:00Z")
+    second = _older_experience(captured_at="2001-01-02T00:00:00Z")
+    real_writer = reprocess_module.write_claim_for_experience
+
+    def writer(cursor, experience_id, *args, **kwargs):
+        if experience_id == first:
+            raise RuntimeError("boom")
+        return real_writer(cursor, experience_id, *args, **kwargs)
+
+    monkeypatch.setattr(reprocess_module, "write_claim_for_experience", writer)
+    claim = _cached("Qwxplorb Ninefold", "person", "Qwxplorb Gadgetry", "concept")
+    counts = _brain_counts(first)
+
+    with caplog.at_level("WARNING", logger="openbrain.brain.services.reprocess"):
+        summary, report = _run(
+            tmp_path,
+            _cache(_record(first, [claim]), _record(second, [claim])),
+            ids=[first, second],
+        )
+
+    assert report[first]["status"] == "skipped"
+    assert report[first]["reason"] == "write failed: RuntimeError"
+    assert report[second]["status"] == "applied"
+    assert _v4_sources(first) == []
+    assert _events(first) == []
+    assert len(_v4_sources(second)) == 1
+    assert _brain_counts(first)["status"] == counts["status"]
+    assert summary["statuses"] == {"applied": 1, "skipped": 1}
+    assert summary["skip_reasons"] == {"write failed: RuntimeError": 1}
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+        f"reprocess: {first} write failed (RuntimeError)"
+    ]
+
+
+def test_review_failure_skips_one_experience(tmp_path):
+    bad = _older_experience(captured_at="2001-01-01T00:00:00Z")
+    good = _older_experience(captured_at="2001-01-02T00:00:00Z")
+    _set_content(bad, "reprocess review explodes")
+    _set_content(good, "reprocess review fine")
+    older = _scalar(
+        "select claim_id::text from brain.claim_sources where experience_id=%s::uuid",
+        [bad],
+    )
+
+    def review(content):
+        if content == "reprocess review explodes":
+            raise OSError("model missing")
+        return _keep_all
+
+    summary, report = _run(
+        tmp_path,
+        _cache(_record(bad, []), _record(good, [])),
+        review=review,
+        ids=[bad, good],
+    )
+
+    assert report[bad]["status"] == "skipped"
+    assert report[bad]["reason"] == "review failed"
+    assert _v4_sources(bad) == []
+    assert _polarity(older) == "asserted"
+    assert _events(bad) == []
+    assert report[good]["status"] == "applied"
+    assert summary["skip_reasons"] == {"review failed": 1}
+
+
+def test_pre_transaction_checks_skip(tmp_path):
+    missing = _older_experience(captured_at="2001-01-01T00:00:00Z")
+    changed = _older_experience(captured_at="2001-01-02T00:00:00Z")
+    prompt = _older_experience(captured_at="2001-01-03T00:00:00Z")
+    changed_record = _record(changed, [])
+    _set_content(changed, "reprocess edited in place")
+    prompt_record = {**_record(prompt, []), "prompt_sha256": "stale"}
+
+    summary, report = _run(
+        tmp_path, _cache(changed_record, prompt_record), ids=[missing, changed, prompt]
+    )
+
+    assert report[missing]["reason"] == "no cached extraction"
+    assert report[changed]["reason"] == "content changed"
+    assert report[prompt]["reason"] == "prompt changed"
+    assert {e["status"] for e in report.values()} == {"skipped"}
+    assert all(_events(x) == [] for x in (missing, changed, prompt))
+    assert summary["skip_reasons"] == {
+        "no cached extraction": 1,
+        "content changed": 1,
+        "prompt changed": 1,
+    }
+
+
+def test_error_record_skips_without_retract(tmp_path):
+    exp = _older_experience()
+    older = _scalar(
+        "select claim_id::text from brain.claim_sources where experience_id=%s::uuid",
+        [exp],
+    )
+    content = _scalar("select content from brain.experiences where id=%s::uuid", [exp])
+
+    _, report = _run(
+        tmp_path,
+        _cache(extraction_record(exp, content, error="TimeoutError: slow")),
+        ids=[exp],
+    )
+
+    assert report[exp]["status"] == "skipped"
+    assert report[exp]["reason"] == "extraction error"
+    assert _polarity(older) == "asserted"
+    assert _events(exp) == []
+
+
+def test_second_default_run_selects_only_prior_skips(tmp_path):
+    applied = _older_experience(captured_at="2001-01-01T00:00:00Z")
+    zero = _seed_experience(status="complete", captured_at="2001-01-02T00:00:00Z")
+    uncached = _older_experience(captured_at="2001-01-03T00:00:00Z")
+    review_fails = _older_experience(captured_at="2001-01-04T00:00:00Z")
+    _set_content(review_fails, "reprocess review explodes")
+
+    def review(content):
+        if content == "reprocess review explodes":
+            raise OSError("model missing")
+        return _keep_all
+
+    cache = _cache(
+        _record(
+            applied,
+            [_cached("Qwxplorb Ninefold", "person", "Qwxplorb Gadgetry", "concept")],
+        ),
+        _record(zero, []),
+        _record(review_fails, []),
+    )
+
+    _, first = _run(tmp_path, cache, review=review)
+
+    assert first[applied]["status"] == "applied"
+    assert first[zero]["status"] == "applied"
+    assert first[uncached]["reason"] == "no cached extraction"
+    assert first[review_fails]["reason"] == "review failed"
+    seeded = {applied, zero, uncached, review_fails}
+    assert seeded & set(_selected()) == {uncached, review_fails}
+
+
+def test_summary_totals_and_shared(tmp_path):
+    exp = _seed_experience(status="complete", captured_at="2001-01-01T00:00:00Z")
+    other = _seed_experience(status="complete")
+    person = _seed_entity("Qwxplorb Ninefold")
+    dropped = _seed_claim(
+        exp, person, V3, predicate="lives_in", object_literal="Qwxplorb Flats"
+    )
+    shared = _seed_claim(
+        exp, person, V3, predicate="likes", object_literal="Qwxplorb Tea"
+    )
+    _add_source(shared, other, V3)
+    zero = _older_experience(captured_at="2001-01-02T00:00:00Z")
+    cache = _cache(
+        _record(
+            exp,
+            [_cached("Qwxplorb Gadgetfolk", "person", "Qwxplorb Gadgetry", "concept")],
+        ),
+        _record(zero, []),
+    )
+
+    summary, report = _run(tmp_path, cache, dry_run=True, ids=[exp, zero])
+
+    assert summary["run_id"] == RUN_ID
+    assert summary["dry_run"] is True
+    assert summary["statuses"] == {"previewed": 2}
+    assert summary["skip_reasons"] == {}
+    assert summary["v4_claims"] == 1
+    assert summary["retracted"] == 2
+    assert summary["counters"]["claims_inserted"] == sum(
+        e["counters"]["claims_inserted"] for e in report.values()
+    )
+    assert summary["shared"] == [
+        {"experience_id": exp, "claim": report[exp]["shared"][0]}
+    ]
+    assert report[exp]["shared"][0]["predicate"] == "likes"
+    assert dropped in report[exp]["retracted_claim_ids"]
+    for key in (
+        "excluded_not_complete",
+        "excluded_has_v4",
+        "excluded_other_stamp",
+        "excluded_has_manifest",
+    ):
+        assert key in summary
+
+
+def test_exclusion_counts_partition_live_experiences():
+    selected = _older_experience()
+    zero = _seed_experience(status="complete")
+    failed = _older_experience(status="failed")
+    pending = _older_experience(status="pending")
+    in_progress = _older_experience(status="in_progress")
+    v4 = _older_experience()
+    _seed_claim(v4, _seed_entity("Qwxplorb Ninefold"), CONSOLIDATION_EXTRACTED_BY)
+    seeded = _seed_experience(status="complete")
+    _seed_claim(seeded, _seed_entity("Qwxplorb Ninefold"), "seed:week-in-the-life")
+    migrated = _seed_experience(status="complete")
+    _seed_claim(migrated, _seed_entity("Qwxplorb Ninefold"), MIGRATION_STAMP)
+    unstamped = _seed_experience(status="complete")
+    _seed_claim(unstamped, _seed_entity("Qwxplorb Ninefold"), None)
+    manifest = _older_experience()
+    _seed_claim(manifest, _seed_entity("Qwxplorb Ninefold"), CONSOLIDATION_EXTRACTED_BY)
+    _write_manifest(manifest)
+    superseded = _older_experience()
+    _supersede(superseded, zero)
+    ids = [
+        selected, zero, failed, pending, in_progress, v4, seeded, migrated,
+        unstamped, manifest, superseded,
+    ]  # fmt: skip
+
+    with connection.cursor() as cur:
+        counts = exclusion_counts(cur, ids=ids)
+        widened = exclusion_counts(
+            cur, ids=ids, older_stamps=frozenset({MIGRATION_STAMP})
+        )
+
+    assert counts == {
+        "excluded_not_complete": {"failed": 1, "pending": 1, "in_progress": 1},
+        "excluded_has_manifest": 1,
+        "excluded_has_v4": 1,
+        "excluded_other_stamp": 3,
+    }
+    assert widened["excluded_other_stamp"] == 2
+    for stamps, result in ((frozenset(), counts), ({MIGRATION_STAMP}, widened)):
+        chosen = set(_selected(older_stamps=frozenset(stamps))) & set(ids)
+        excluded = sum(result["excluded_not_complete"].values()) + sum(
+            v for k, v in result.items() if k != "excluded_not_complete"
+        )
+        assert len(chosen) + excluded == len(ids) - 1
+
+
+def _junk_ids(retracted, **kwargs):
+    with connection.cursor() as cur:
+        return [j["entity_id"] for j in junk_candidates(cur, retracted, **kwargs)]
+
+
+def test_junk_candidates_excludes_entities_with_mentions():
+    exp = _seed_experience(status="complete")
+    lonely = _seed_entity("Qwxplorb Lonely")
+    mentioned = _seed_entity("Qwxplorb Mentioned")
+    member_mentioned = _seed_entity("Qwxplorb Grouped")
+    member = _seed_entity("Qwxplorb Grouped Alias")
+    merge_entities(member, member_mentioned, reason="itest")
+    _seed_mention(exp, member, "Qwxplorb Grouped Alias")
+    still_claimed = _seed_entity("Qwxplorb Claimed")
+    obj = _seed_entity("Qwxplorb Lonely Org", kind="org")
+    _seed_mention(exp, mentioned, "Qwxplorb Mentioned")
+    retracted = [
+        _seed_claim(exp, lonely, V3, polarity="retracted", object_entity_id=obj),
+        _seed_claim(exp, mentioned, V3, polarity="retracted"),
+        _seed_claim(exp, member_mentioned, V3, polarity="retracted"),
+        _seed_claim(exp, still_claimed, V3, polarity="retracted"),
+    ]
+    _seed_claim(exp, still_claimed, V3, predicate="likes")
+
+    with connection.cursor() as cur:
+        junk = junk_candidates(cur, retracted)
+
+    assert sorted(j["entity_id"] for j in junk) == sorted([lonely, obj])
+    assert {j["canonical_name"]: j["kind"] for j in junk} == {
+        "Qwxplorb Lonely": "person",
+        "Qwxplorb Lonely Org": "org",
+    }
+
+
+def test_junk_candidates_treats_listed_ids_as_retracted():
+    exp = _seed_experience(status="complete")
+    subject = _seed_entity("Qwxplorb Lonely")
+    claim = _seed_claim(exp, subject, V3)
+
+    assert _junk_ids([claim]) == [subject]
+    assert _junk_ids([claim], keep_entity_ids={subject}) == []
+
+
+def test_junk_candidates_maps_merged_subject_to_survivor():
+    exp = _seed_experience(status="complete")
+    loser = _seed_entity("Qwxplorb Loser")
+    winner = _seed_entity("Qwxplorb Winner")
+    claim = _seed_claim(exp, loser, V3, polarity="retracted")
+    merge_entities(loser, winner, reason="itest")
+
+    assert _junk_ids([claim]) == [winner]
+
+
+def test_dry_run_junk_list_matches_apply(tmp_path):
+    exp = _seed_experience(status="complete")
+    reemitted = _seed_entity("Qwxplorb Reemitted")
+    dropped = _seed_entity("Qwxplorb Dropped")
+    _seed_claim(exp, reemitted, V3, object_literal="Qwxplorb Gadgetry")
+    _seed_claim(exp, dropped, V3, object_literal="Qwxplorb Gadgetry")
+    cache = _cache(
+        _record(
+            exp,
+            [_cached("Qwxplorb Reemitted", "person", "Qwxplorb Gadgetry", "concept")],
+        )
+    )
+
+    dry, _ = _run(tmp_path, cache, dry_run=True, ids=[exp])
+    applied, _ = _run(tmp_path, cache, ids=[exp])
+
+    assert [j["entity_id"] for j in dry["junk_candidates"]] == [dropped]
+    assert applied["junk_candidates"] == dry["junk_candidates"]
+
+
+def test_extract_to_file_skips_cached_ids(tmp_path):
+    good = _seed_experience(status="complete", captured_at="2001-01-01T00:00:00Z")
+    stale = _seed_experience(status="complete")
+    errored = _seed_experience(status="complete")
+    fresh = _seed_experience(status="complete")
+    failing = _seed_experience(status="complete")
+    _set_content(failing, "reprocess extractor explodes")
+    path = tmp_path / "extractions.jsonl"
+    with path.open("w") as fh:
+        for record in (
+            _record(good, []),
+            _record(stale, []),
+            extraction_record(errored, "reprocess hook seed", error="TimeoutError: x"),
+        ):
+            fh.write(json.dumps(record) + "\n")
+    _set_content(stale, "reprocess stale content")
+    calls = []
+
+    def extract(*, experience_id, content, captured_at):
+        calls.append(experience_id)
+        assert captured_at is not None
+        if content == "reprocess extractor explodes":
+            raise TimeoutError("slow")
+        return {
+            "claims": [_cached("Qwxplorb Ninefold", "person", "Qwxplorb X", "concept")]
+        }
+
+    result = extract_to_file(
+        [good, stale, errored, fresh, failing], path, extract=extract
+    )
+
+    assert result == {"extracted": 3, "errors": 1, "skipped_cached": 1}
+    assert calls == [stale, errored, fresh, failing]
+    cache = load_cache(path)
+    assert cache[failing]["error"] == "TimeoutError: slow"
+    assert cache[fresh]["claims"][0]["subject"] == "Qwxplorb Ninefold"
+    assert cache[stale]["content_sha256"] == reprocess_module.content_sha256(
+        "reprocess stale content"
+    )
+    assert len(path.read_text().splitlines()) == 7
+
+    calls.clear()
+    again = extract_to_file([good, stale, errored, fresh], path, extract=extract)
+    assert again == {"extracted": 0, "errors": 0, "skipped_cached": 4}
+    assert calls == []

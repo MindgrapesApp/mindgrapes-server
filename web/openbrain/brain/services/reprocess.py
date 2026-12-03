@@ -5,6 +5,7 @@ import json
 import logging
 import secrets
 import uuid
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from openbrain.brain.services.claim_writer import (
 from openbrain.brain.services.name_matching import _normalize
 
 _logger = logging.getLogger(__name__)
+_progress = logging.getLogger("openbrain.brain.reprocess")
 
 PROMPT_SHA256 = hashlib.sha256(CLAIM_SYSTEM_PROMPT.encode()).hexdigest()
 
@@ -183,26 +185,42 @@ def parse_ids(value: str) -> list[str]:
     return list(dict.fromkeys(ids))
 
 
-_SELECT_SQL = """
+# Shared by selection and the exclusion counts so the two cannot drift. A source
+# whose stamp is null fails the older test (is not true) and so blocks selection.
+_OLDER_SOURCE = """((cs.extracted_by like %(older)s and cs.extracted_by <> %(v4)s)
+             or cs.extracted_by = any(%(extra)s::text[]))"""
+
+_HAS_MANIFEST = """exists (
+     select 1 from brain.correction_events ce
+      where ce.target_kind = 'experience'
+        and ce.target_id = e.id
+        and ce.created_by like %(reprocess)s
+   )"""
+
+_HAS_NON_OLDER_SOURCE = f"""exists (
+     select 1 from brain.claim_sources cs
+       join brain.claims c on c.id = cs.claim_id
+      where cs.experience_id = e.id
+        and c.polarity <> 'retracted'
+        and {_OLDER_SOURCE} is not true
+   )"""
+
+_HAS_V4_SOURCE = """exists (
+     select 1 from brain.claim_sources cs
+       join brain.claims c on c.id = cs.claim_id
+      where cs.experience_id = e.id
+        and c.polarity <> 'retracted'
+        and cs.extracted_by = %(v4)s
+   )"""
+
+_SELECT_SQL = f"""
 select e.id::text as id
   from brain.experiences e
  where e.superseded_by is null
    and e.deleted_at is null
    and e.consolidation_status = 'complete'
-   and not exists (
-     select 1 from brain.correction_events ce
-      where ce.target_kind = 'experience'
-        and ce.target_id = e.id
-        and ce.created_by like %(reprocess)s
-   )
-   and not exists (
-     select 1 from brain.claim_sources cs
-       join brain.claims c on c.id = cs.claim_id
-      where cs.experience_id = e.id
-        and c.polarity <> 'retracted'
-        and ((cs.extracted_by like %(older)s and cs.extracted_by <> %(v4)s)
-             or cs.extracted_by = any(%(extra)s::text[])) is not true
-   )
+   and not {_HAS_MANIFEST}
+   and not {_HAS_NON_OLDER_SOURCE}
    and (not %(unreviewed)s or exists (
      select 1 from brain.claim_sources cs
        join brain.claims c on c.id = cs.claim_id
@@ -255,6 +273,57 @@ def select_experiences(
         if limit is not None:
             selected = selected[:limit]
     return selected
+
+
+_EXCLUSIONS_SQL = f"""
+with live as (
+  select e.consolidation_status::text as status,
+         {_HAS_MANIFEST} as has_manifest,
+         {_HAS_V4_SOURCE} as has_v4,
+         {_HAS_NON_OLDER_SOURCE} as has_other
+    from brain.experiences e
+   where e.superseded_by is null
+     and e.deleted_at is null
+     and (%(ids)s::uuid[] is null or e.id = any(%(ids)s::uuid[]))
+)
+select count(*) filter (where status = 'failed') as failed,
+       count(*) filter (where status = 'pending') as pending,
+       count(*) filter (where status = 'in_progress') as in_progress,
+       count(*) filter (where status = 'complete' and has_manifest) as manifest,
+       count(*) filter (where status = 'complete' and not has_manifest
+                          and has_v4) as v4,
+       count(*) filter (where status = 'complete' and not has_manifest
+                          and not has_v4 and has_other) as other_stamp
+  from live
+"""
+
+
+def exclusion_counts(
+    cursor, *, older_stamps: frozenset[str] = frozenset(), ids: list[str] | None = None
+) -> dict:
+    """Live experiences default selection leaves out, by class; first class wins:
+    not complete, then manifest, then exact v4, then any other non-older stamp."""
+    cursor.execute(
+        _EXCLUSIONS_SQL,
+        {
+            "reprocess": REPROCESS_CREATED_BY_PATTERN,
+            "older": OLDER_STAMP_PATTERN,
+            "v4": CONSOLIDATION_EXTRACTED_BY,
+            "extra": sorted(older_stamps),
+            "ids": ids,
+        },
+    )
+    row = dictfetchall(cursor)[0]
+    return {
+        "excluded_not_complete": {
+            "failed": row["failed"],
+            "pending": row["pending"],
+            "in_progress": row["in_progress"],
+        },
+        "excluded_has_manifest": row["manifest"],
+        "excluded_has_v4": row["v4"],
+        "excluded_other_stamp": row["other_stamp"],
+    }
 
 
 _KEY_ENTITIES_SQL = """
@@ -522,6 +591,7 @@ def _report_entry(experience_id: str, status: str, reason: str | None = None) ->
         "counters": {},
         "retracted_claim_ids": [],
         "entities_created": [],
+        "v4_entity_ids": [],
     }
 
 
@@ -624,8 +694,9 @@ def _reprocess_locked(
         if claim_id is not None:
             v4_ids.append(claim_id)
 
+    v4_rows = _claim_rows(cursor, v4_ids)
     kept, kept_by_flag, shared, dropped, new = _diff(
-        cursor, older, _claim_rows(cursor, v4_ids), keep_claim_ids
+        cursor, older, v4_rows, keep_claim_ids
     )
 
     sole = [raw["claim_id"] for raw in older if not raw["shared"]]
@@ -665,6 +736,14 @@ def _reprocess_locked(
         counters={k: v for k, v in acc.items() if not isinstance(v, list)},
         retracted_claim_ids=retracted,
         entities_created=list(acc["entities_created"]),
+        v4_entity_ids=sorted(
+            {
+                str(row[col])
+                for row in v4_rows
+                for col in ("subject_id", "object_entity_id")
+                if row.get(col) is not None
+            }
+        ),
     )
     if dry_run:
         transaction.set_rollback(True)
@@ -705,3 +784,232 @@ def reprocess_experience(
         return _report_entry(
             experience_id, "skipped", f"write failed: {type(err).__name__}"
         )
+
+
+_JUNK_SQL = """
+with touched as (
+  select distinct coalesce(t.merged_into, t.id) as id
+    from brain.claims c
+    join brain.entities t on t.id = c.subject_id or t.id = c.object_entity_id
+   where c.id = any(%(retracted)s::uuid[])
+)
+select e.id::text as entity_id, e.canonical_name, e.kind::text as kind
+  from touched
+  join brain.entities e on e.id = touched.id
+ where e.merged_into is null
+   and not exists (
+     select 1 from brain.entities k
+      where k.id = any(%(keep)s::uuid[])
+        and coalesce(k.merged_into, k.id) = e.id
+   )
+   and not exists (
+     select 1 from brain.entities m
+       join brain.claims c on c.subject_id = m.id or c.object_entity_id = m.id
+      where (m.id = e.id or m.merged_into = e.id)
+        and c.polarity <> 'retracted'
+        and c.id <> all(%(retracted)s::uuid[])
+   )
+   and not exists (
+     select 1 from brain.entities m
+       join brain.mentions mn on mn.entity_id = m.id
+      where m.id = e.id or m.merged_into = e.id
+   )
+ order by e.canonical_name, e.id
+"""
+
+
+def junk_candidates(
+    cursor, retracted_claim_ids: list[str], *, keep_entity_ids=frozenset()
+) -> list[dict]:
+    """Unmerged survivors of the run's retracted claims left with no live claim and
+    no mention (item 43). The listed claims count as retracted even if a dry run
+    rolled them back; keep_entity_ids are the run's v4 subjects and objects, which a
+    dry run also rolled back."""
+    if not retracted_claim_ids:
+        return []
+    cursor.execute(
+        _JUNK_SQL,
+        {"retracted": list(retracted_claim_ids), "keep": sorted(keep_entity_ids)},
+    )
+    return dictfetchall(cursor)
+
+
+_CONTENT_SQL = """
+select content, captured_at
+  from brain.experiences
+ where id = %s::uuid
+"""
+
+
+def _read_experience(experience_id: str):
+    with brain_cursor() as cursor:
+        cursor.execute(_CONTENT_SQL, [experience_id])
+        return cursor.fetchone()
+
+
+def extract_to_file(ids: list[str], path, *, extract) -> dict:
+    """Append one extraction record per id that lacks a good one; the only LLM spend."""
+    path = Path(path)
+    cache = load_cache(path)
+    torn = (
+        path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n")
+    )
+    result = {"extracted": 0, "errors": 0, "skipped_cached": 0}
+    with path.open("a") as out:
+        if torn:
+            out.write("\n")
+        for experience_id in ids:
+            row = _read_experience(experience_id)
+            if row is None:
+                continue
+            content, captured_at = row
+            cached = cache.get(experience_id)
+            if cached is not None and validate_cached(cached, content) is None:
+                result["skipped_cached"] += 1
+                continue
+            try:
+                extracted = extract(
+                    experience_id=experience_id,
+                    content=content,
+                    captured_at=captured_at,
+                )
+            except Exception as err:  # noqa: BLE001 — record it and keep going.
+                record = extraction_record(
+                    experience_id, content, error=f"{type(err).__name__}: {err}"
+                )
+                result["errors"] += 1
+            else:
+                record = extraction_record(
+                    experience_id, content, claims=extracted["claims"]
+                )
+                result["extracted"] += 1
+            out.write(json.dumps(record) + "\n")
+            out.flush()
+            _progress.info(
+                "extract: %s %s",
+                experience_id,
+                "error" if "error" in record else "ok",
+            )
+    return result
+
+
+def _replay_one(
+    experience_id: str,
+    *,
+    cache: dict[str, dict],
+    review,
+    run_id: str,
+    dry_run: bool,
+    older_stamps: frozenset[str],
+    keep_claim_ids: frozenset[str],
+) -> dict:
+    record = cache.get(experience_id)
+    if record is None:
+        return _report_entry(experience_id, "skipped", "no cached extraction")
+    row = _read_experience(experience_id)
+    if row is None:
+        return _report_entry(experience_id, "skipped", "not eligible")
+    content = row[0]
+    reason = validate_cached(record, content)
+    if reason is not None:
+        return _report_entry(experience_id, "skipped", reason)
+    try:
+        review_surface = review(content)
+    except Exception as err:  # noqa: BLE001 — no review means no write (item 38).
+        _progress.warning(
+            "reprocess: %s review failed (%s)", experience_id, type(err).__name__
+        )
+        return _report_entry(experience_id, "skipped", "review failed")
+    return reprocess_experience(
+        experience_id,
+        record=record,
+        review_surface=review_surface,
+        run_id=run_id,
+        dry_run=dry_run,
+        older_stamps=older_stamps,
+        keep_claim_ids=keep_claim_ids,
+    )
+
+
+def _summarize(entries: list[dict], **fields) -> dict:
+    counters: Counter = Counter()
+    for entry in entries:
+        counters.update(entry["counters"])
+    return {
+        **fields,
+        "selected": len(entries),
+        "statuses": dict(Counter(e["status"] for e in entries)),
+        "skip_reasons": dict(
+            Counter(e["reason"] for e in entries if e["status"] == "skipped")
+        ),
+        "counters": dict(counters),
+        "v4_claims": sum(e["v4_claims"] for e in entries),
+        "retracted": sum(len(e["retracted_claim_ids"]) for e in entries),
+        "shared": [
+            {"experience_id": e["experience_id"], "claim": claim}
+            for e in entries
+            for claim in e["shared"]
+        ],
+    }
+
+
+def run_reprocess(
+    *,
+    cache: dict[str, dict],
+    review,
+    run_id: str,
+    dry_run: bool,
+    report_path,
+    ids: list[str] | None = None,
+    unreviewed: bool = False,
+    older_stamps: frozenset[str] = frozenset(),
+    keep_claim_ids: frozenset[str] = frozenset(),
+    limit: int | None = None,
+) -> dict:
+    """Replay the cache over the selection, one transaction per experience, writing
+    one JSONL report line each and a final summary line; returns the summary."""
+    with brain_cursor() as cursor:
+        selected = select_experiences(
+            cursor,
+            ids=ids,
+            unreviewed=unreviewed,
+            older_stamps=older_stamps,
+            limit=limit,
+        )
+        exclusions = exclusion_counts(cursor, older_stamps=older_stamps)
+    entries: list[dict] = []
+    with Path(report_path).open("w") as report:
+        for index, experience_id in enumerate(selected, 1):
+            entry = _replay_one(
+                experience_id,
+                cache=cache,
+                review=review,
+                run_id=run_id,
+                dry_run=dry_run,
+                older_stamps=older_stamps,
+                keep_claim_ids=keep_claim_ids,
+            )
+            entries.append(entry)
+            report.write(json.dumps(entry) + "\n")
+            report.flush()
+            _progress.info(
+                "reprocess: %d/%d %s %s%s",
+                index,
+                len(selected),
+                experience_id,
+                entry["status"],
+                f" ({entry['reason']})" if entry["reason"] else "",
+            )
+        with brain_cursor() as cursor:
+            junk = junk_candidates(
+                cursor,
+                [cid for e in entries for cid in e["retracted_claim_ids"]],
+                keep_entity_ids={eid for e in entries for eid in e["v4_entity_ids"]},
+            )
+        summary = {
+            **_summarize(entries, run_id=run_id, dry_run=dry_run),
+            "junk_candidates": junk,
+            **exclusions,
+        }
+        report.write(json.dumps({"summary": summary}) + "\n")
+    return summary
