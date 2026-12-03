@@ -13,6 +13,18 @@ original `openbrain` name — the brand is decoupled from infrastructure
 
 You — agent or human — are working in this repo. Read this file first.
 
+## Deployment reality
+
+- **One user.** Production serves a single person (the owner). Size work,
+  safety plans, and review findings for that: no enterprise-grade machinery
+  (multi-tenant isolation, zero-downtime choreography, elaborate pre-checks)
+  unless an issue asks for it. A one-line rule in a runbook beats a tool.
+- **`git pull` on the production host relaunches the Docker containers.**
+  Any runbook step that stops writers (`web`, `mcp`, `consolidation`) must
+  come after the last pull or checkout, or the relaunch restarts them. For a
+  backfill, pull the code first, let the relaunch finish, then `./backup.sh`,
+  then apply.
+
 ## Where the roadmap lives
 
 GitHub is the source of truth for features, bugs, and the roadmap. New
