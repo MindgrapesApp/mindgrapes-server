@@ -28,7 +28,9 @@ MAX_CONSOLIDATION_ATTEMPTS = 3
 # v2 (#11) is the first prompt that carries the excluded-predicate families.
 # Bump this with every behavior-changing prompt edit — it is what lets a backfill
 # tell v1 claims apart from v2 ones.
-CONSOLIDATION_EXTRACTED_BY = "anthropic/claude-haiku-4.5-consolidation-v3"
+# v4 (#129) reviews extracted entity names with spaCy before binding, so v4
+# claims can differ from v3 ones on the same experience even with the same prompt.
+CONSOLIDATION_EXTRACTED_BY = "anthropic/claude-haiku-4.5-consolidation-v4"
 
 
 def decide_after_failure(
