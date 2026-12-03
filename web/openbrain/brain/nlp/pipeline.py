@@ -1,11 +1,15 @@
 # ABOUTME: spaCy adapter: loads the model and matches live brain entity names.
 # ABOUTME: Converts a parsed Doc into the pure Tok list that surfaces.review consumes.
+import logging
+from collections import defaultdict
 from collections.abc import Callable
 
 import spacy
 from spacy.matcher import PhraseMatcher
 
 from openbrain.brain.nlp.surfaces import REVIEWED_KINDS, Tok, Verdict, review
+
+logger = logging.getLogger("openbrain.brain.consolidation")
 
 
 class ModelNotInstalled(RuntimeError):
@@ -37,7 +41,8 @@ class KnownNames:
     """Live entity names, matched case-insensitively without touching doc.ents.
 
     Kept apart from spaCy's NER so a known name never replaces its PERSON or ORG
-    label. ``refresh`` rebuilds the matcher only when the name set changed.
+    label. Each match carries its kind and whether the stored name starts with a
+    capital (trusted). ``refresh`` rebuilds the matcher only when the set changed.
     """
 
     def __init__(self, nlp, names: list[tuple[str, str]]):
@@ -50,22 +55,34 @@ class KnownNames:
         fresh = frozenset(names)
         if fresh == self.names:
             return False
+        groups: dict[str, list] = defaultdict(list)
+        for kind, name in sorted(fresh):
+            words = name.split()
+            if words:
+                key = f"{kind}:{int(words[0][:1].isupper())}"
+                groups[key].append(self._nlp.make_doc(" ".join(words)))
         matcher = PhraseMatcher(self._nlp.vocab, attr="LOWER")
-        docs = [self._nlp.make_doc(name) for _kind, name in sorted(fresh)]
-        docs = [d for d in docs if len(d)]
-        if docs:
-            matcher.add("KNOWN", docs)
+        for key, docs in groups.items():
+            matcher.add(key, docs)
         self._matcher = matcher
         self.names = fresh
         return True
 
-    def token_indexes(self, doc) -> set[int]:
-        return {i for _id, start, end in self._matcher(doc) for i in range(start, end)}
+    def kinds_by_token(self, doc) -> tuple[dict[int, set], dict[int, set]]:
+        known: dict[int, set] = defaultdict(set)
+        trusted: dict[int, set] = defaultdict(set)
+        for match_id, start, end in self._matcher(doc):
+            kind, _, flag = self._nlp.vocab.strings[match_id].partition(":")
+            for i in range(start, end):
+                known[i].add(kind)
+                if flag == "1":
+                    trusted[i].add(kind)
+        return known, trusted
 
 
 def parse(nlp, text: str, known: KnownNames | None = None) -> list[Tok]:
     doc = nlp(text)
-    marked = known.token_indexes(doc) if known is not None else set()
+    known_kinds, trusted_kinds = known.kinds_by_token(doc) if known else ({}, {})
     return [
         Tok(
             t.text,
@@ -73,8 +90,8 @@ def parse(nlp, text: str, known: KnownNames | None = None) -> list[Tok]:
             t.ent_type_,
             t.idx,
             t.idx + len(t.text),
-            t.i in marked,
-            bool(t.is_sent_start),
+            frozenset(known_kinds.get(t.i, ())),
+            frozenset(trusted_kinds.get(t.i, ())),
         )
         for t in doc
     ]
@@ -95,8 +112,14 @@ def db_reviewer(nlp, known: KnownNames, cursor_factory):
     """
 
     def _review(content: str) -> Callable[[str, str], Verdict]:
-        with cursor_factory() as cursor:
-            known.refresh(load_known_names(cursor))
+        try:
+            with cursor_factory() as cursor:
+                known.refresh(load_known_names(cursor))
+        except Exception as err:  # noqa: BLE001 — stale names beat no review.
+            logger.warning(
+                "consolidation: known-name refresh failed, using the last set (%s)",
+                type(err).__name__,
+            )
         return make_reviewer(nlp, content, known)
 
     return _review

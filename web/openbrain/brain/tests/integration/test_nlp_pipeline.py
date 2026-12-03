@@ -78,16 +78,18 @@ def test_known_name_keeps_the_ner_label(nlp):
     known = KnownNames(nlp, [("person", "Barack Obama")])
     tokens = parse(nlp, "I had lunch with Barack Obama yesterday.", known)
     obama = next(t for t in tokens if t.text == "Obama")
-    assert obama.known
+    assert obama.known_kinds == {"person"}
+    assert obama.trusted_kinds == {"person"}
     assert obama.ent_type == "PERSON"
 
 
 def test_refresh_makes_new_names_known(nlp):
     known = KnownNames(nlp, [])
     text = "met the zzfoo labs team"
-    assert not any(t.known for t in parse(nlp, text, known))
+    assert not any(t.known_kinds for t in parse(nlp, text, known))
     assert known.refresh([("org", "Zzfoo Labs")])
-    assert [t.text for t in parse(nlp, text, known) if t.known] == ["zzfoo", "labs"]
+    marked = [t.text for t in parse(nlp, text, known) if t.known_kinds]
+    assert marked == ["zzfoo", "labs"]
     assert not known.refresh([("org", "Zzfoo Labs")])
 
 
@@ -99,7 +101,28 @@ def test_db_reviewer_picks_up_entities_created_after_startup(nlp, brain_write_tx
     assert ("org", "Zzbar Collective") in known.names
 
 
-def test_sentence_start_is_marked(nlp):
-    tokens = parse(nlp, "Head to Boston. Then call Rob.", KnownNames(nlp, []))
-    starts = [t.text for t in tokens if t.sent_start]
-    assert starts[:2] == ["Head", "Then"]
+def test_lowercase_stored_name_is_known_but_not_trusted(nlp):
+    known = KnownNames(nlp, [("person", "reconnect with Bo")])
+    tokens = parse(nlp, "Reconnect with Bo next week", known)
+    bo = next(t for t in tokens if t.text == "Bo")
+    assert bo.known_kinds == {"person"}
+    assert bo.trusted_kinds == frozenset()
+
+
+def test_stored_name_with_extra_spaces_still_matches(nlp):
+    known = KnownNames(nlp, [("org", "  Zzqux   Partners ")])
+    tokens = parse(nlp, "met Zzqux Partners today", known)
+    assert [t.text for t in tokens if t.known_kinds] == ["Zzqux", "Partners"]
+
+
+def test_refresh_failure_keeps_the_last_names(nlp, caplog):
+    known = KnownNames(nlp, [("org", "Zzbaz Group")])
+
+    def broken_cursor():
+        raise RuntimeError("database unavailable")
+
+    review = db_reviewer(nlp, known, broken_cursor)
+    verdict = review("Donated to Zzbaz Group today")("Zzbaz Group", "org")
+    assert verdict.reason == "ok"
+    assert ("org", "Zzbaz Group") in known.names
+    assert "known-name refresh failed" in caplog.text
