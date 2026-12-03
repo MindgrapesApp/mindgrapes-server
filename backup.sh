@@ -9,8 +9,9 @@ TIMESTAMP=$(date +%Y%m%d-%H%M%S)
 OUT="/backups/${POSTGRES_DB}-${TIMESTAMP}.dump"
 
 # --exclude-schema=cron: pg_cron's bookkeeping can't be restored outside the
-# cron-enabled database, and its schedules are re-established by init/05 on a
-# fresh restore — so leave it out of the backup.
+# cron-enabled database, so leave it out of the backup. The dump still carries
+# EXTENSION pg_cron: a whole-dump `pg_restore --clean` empties cron.job. Restore
+# only via the list-scoped steps in docs/deploy.md "Real restore" (#137).
 docker compose exec -T postgres \
   pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -F c --exclude-schema=cron -f "$OUT"
 
