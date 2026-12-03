@@ -1181,6 +1181,10 @@ def test_no_llm_call_outside_extract_to(tmp_path, monkeypatch):
 def test_writer_failure_isolated_to_one_experience(tmp_path, monkeypatch, caplog):
     first = _older_experience(captured_at="2001-01-01T00:00:00Z")
     second = _older_experience(captured_at="2001-01-02T00:00:00Z")
+    first_older = _scalar(
+        "select claim_id::text from brain.claim_sources where experience_id=%s::uuid",
+        [first],
+    )
     real_writer = reprocess_module.write_claim_for_experience
 
     def writer(cursor, experience_id, *args, **kwargs):
@@ -1206,6 +1210,7 @@ def test_writer_failure_isolated_to_one_experience(tmp_path, monkeypatch, caplog
     assert _events(first) == []
     assert len(_v4_sources(second)) == 1
     assert _brain_counts(first)["status"] == counts["status"]
+    assert _polarity(first_older) == "asserted"
     assert summary["statuses"] == {"applied": 1, "skipped": 1}
     assert summary["skip_reasons"] == {"write failed: RuntimeError": 1}
     assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
@@ -1317,6 +1322,10 @@ def test_second_default_run_selects_only_prior_skips(tmp_path):
     assert first[review_fails]["reason"] == "review failed"
     seeded = {applied, zero, uncached, review_fails}
     assert seeded & set(_selected()) == {uncached, review_fails}
+
+    _, second = _run(tmp_path, cache, review=review)
+
+    assert seeded & set(second) == {uncached, review_fails}
 
 
 def test_summary_totals_and_shared(tmp_path):
@@ -1527,3 +1536,35 @@ def test_extract_to_file_skips_cached_ids(tmp_path):
     again = extract_to_file([good, stale, errored, fresh], path, extract=extract)
     assert again == {"extracted": 0, "errors": 0, "skipped_cached": 4}
     assert calls == []
+
+
+def test_progress_log_carries_ids_and_status_only(tmp_path, caplog):
+    good = _older_experience(captured_at="2001-01-01T00:00:00Z")
+    bad = _older_experience(captured_at="2001-01-02T00:00:00Z")
+    _set_content(bad, "reprocess review explodes")
+
+    def review(content):
+        if content == "reprocess review explodes":
+            raise OSError("Qwxplorb secret path")
+        return _keep_all
+
+    cache = _cache(
+        _record(
+            good,
+            [_cached("Qwxplorb Privatus", "person", "Qwxplorb Hushed", "concept")],
+        ),
+        _record(bad, []),
+    )
+
+    with caplog.at_level("INFO", logger="openbrain.brain.reprocess"):
+        _run(tmp_path, cache, review=review, ids=[good, bad])
+
+    records = [r for r in caplog.records if r.name == "openbrain.brain.reprocess"]
+    info = [r.getMessage() for r in records if r.levelname == "INFO"]
+    warnings = [r.getMessage() for r in records if r.levelname == "WARNING"]
+    assert len(info) == 2
+    assert good in info[0] and "applied" in info[0]
+    assert bad in info[1] and "skipped (review failed)" in info[1]
+    assert warnings == [f"reprocess: {bad} review failed (OSError)"]
+    for message in info + warnings:
+        assert "Qwxplorb" not in message
