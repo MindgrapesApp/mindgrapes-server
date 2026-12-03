@@ -172,6 +172,9 @@ def new_accumulator() -> dict:
         "claims_skipped_surface": 0,
         "open_loops_detected": 0,
         "spacy_ms": 0,
+        "claims_suppressed": 0,
+        "entities_created": [],
+        "disambiguation_tokens": [],
     }
 
 
@@ -251,6 +254,7 @@ def _bind_entity(
     embedding: str | None,
     acc: dict,
     bindings: dict | None,
+    repoints: dict[str, str] | None = None,
 ) -> str:
     """Bind ``name`` to an entity: the capture's binding, else shared resolution.
 
@@ -270,8 +274,13 @@ def _bind_entity(
     )
     if outcome["action"] == "created":
         acc["entities_created_for_objects"] += 1
-    if outcome.get("provisional"):
-        open_provisional_binding_on_cursor(
+        acc["entities_created"].append(outcome["entity_id"])
+    elif outcome["action"] == "auto_merged":
+        acc["entities_created"].append(outcome["merged_from_entity_id"])
+    if outcome.get("provisional") and not (
+        repoints and outcome["candidate_entity_id"] in repoints
+    ):
+        opened = open_provisional_binding_on_cursor(
             cursor,
             experience_id=experience_id,
             surface=name,
@@ -283,6 +292,7 @@ def _bind_entity(
             verification_score=outcome["verification_score"],
             source=SOURCE_CLAIM,
         )
+        acc["disambiguation_tokens"].append(opened["token"])
         acc["provisional_binds_queued"] += 1
     return outcome["entity_id"]
 
@@ -338,7 +348,10 @@ def write_claim_for_experience(
     acc: dict,
     bindings: dict | None = None,
     review_surface: Callable[[str, str], Verdict] | None = None,
-) -> None:
+    *,
+    repoints: dict[str, str] | None = None,
+    skip_claim: Callable[[dict], bool] | None = None,
+) -> str | None:
     """Resolve subject/object entities and insert one claim + its claim_source.
 
     ``claim`` is the snake_case dict that extraction/claims.py:parse_claims emits.
@@ -352,16 +365,21 @@ def write_claim_for_experience(
     ("I met Jim", "Jim knows me") is DROPPED rather than written: there is no owner
     self-entity to bind it to yet (#48), and the alternative — a `person` entity
     named "I" — is silent data corruption on the most common capture shape (#56).
+
+    ``repoints`` maps entity ids to the ids a human already chose; it is applied once
+    to the final subject and object ids. ``skip_claim`` receives the resulting claim
+    key and suppresses the insert when it returns true. Returns the inserted claim
+    id, or None when the claim was skipped for any reason.
     """
     if is_owner_self_reference(claim["subject"]) or is_owner_self_reference(
         claim["object"]
     ):
         acc["claims_skipped_self"] += 1
-        return
+        return None
 
     names = _review_claim_surfaces(review_surface, experience_id, claim, bindings, acc)
     if names is None:
-        return
+        return None
     subject_name, object_name = names
 
     subject_id = _bind_entity(
@@ -372,6 +390,7 @@ def write_claim_for_experience(
         embedding,
         acc,
         bindings,
+        repoints,
     )
 
     object_entity_id: str | None = None
@@ -403,7 +422,25 @@ def write_claim_for_experience(
             embedding,
             acc,
             bindings,
+            repoints,
         )
+
+    if repoints:
+        subject_id = repoints.get(subject_id, subject_id)
+        if object_entity_id is not None:
+            object_entity_id = repoints.get(object_entity_id, object_entity_id)
+
+    if skip_claim is not None and skip_claim(
+        {
+            "subject_id": subject_id,
+            "predicate": claim["predicate"],
+            "predicate_detail": claim["predicate_detail"],
+            "object_entity_id": object_entity_id,
+            "object_literal": object_literal,
+        }
+    ):
+        acc["claims_suppressed"] += 1
+        return None
 
     cursor.execute(
         _INSERT_CLAIM_SQL,
@@ -430,6 +467,7 @@ def write_claim_for_experience(
         ],
     )
     acc["claim_sources_inserted"] += 1
+    return claim_id
 
 
 def write_claims_for_experience(
@@ -441,6 +479,9 @@ def write_claims_for_experience(
     acc: dict | None = None,
     bindings: dict | None = None,
     review_surface: Callable[[str, str], Verdict] | None = None,
+    *,
+    repoints: dict[str, str] | None = None,
+    skip_claim: Callable[[dict], bool] | None = None,
 ) -> dict:
     """Write every claim for one experience; return the accumulator."""
     a = acc if acc is not None else new_accumulator()
@@ -454,5 +495,7 @@ def write_claims_for_experience(
             a,
             bindings,
             review_surface,
+            repoints=repoints,
+            skip_claim=skip_claim,
         )
     return a
