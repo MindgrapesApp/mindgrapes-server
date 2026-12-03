@@ -962,7 +962,7 @@ def test_apply_is_atomic_when_retract_fails(monkeypatch, caplog):
         reprocess_module, "_retract_claims_on_cursor", explode, raising=True
     )
 
-    with caplog.at_level("WARNING", logger="openbrain.brain.services.reprocess"):
+    with caplog.at_level("WARNING", logger="openbrain.brain.reprocess"):
         report = _reprocess(
             exp,
             [_cached("Qwxplorb Ninefold", "person", "Qwxplorb Holdings", "concept")],
@@ -1196,7 +1196,7 @@ def test_writer_failure_isolated_to_one_experience(tmp_path, monkeypatch, caplog
     claim = _cached("Qwxplorb Ninefold", "person", "Qwxplorb Gadgetry", "concept")
     counts = _brain_counts(first)
 
-    with caplog.at_level("WARNING", logger="openbrain.brain.services.reprocess"):
+    with caplog.at_level("WARNING", logger="openbrain.brain.reprocess"):
         summary, report = _run(
             tmp_path,
             _cache(_record(first, [claim]), _record(second, [claim])),
@@ -1518,11 +1518,12 @@ def test_extract_to_file_skips_cached_ids(tmp_path):
             "claims": [_cached("Qwxplorb Ninefold", "person", "Qwxplorb X", "concept")]
         }
 
+    missing = str(uuid.uuid4())
     result = extract_to_file(
-        [good, stale, errored, fresh, failing], path, extract=extract
+        [good, stale, missing, errored, fresh, failing], path, extract=extract
     )
 
-    assert result == {"extracted": 3, "errors": 1, "skipped_cached": 1}
+    assert result == {"extracted": 3, "errors": 1, "skipped_cached": 1, "missing": 1}
     assert calls == [stale, errored, fresh, failing]
     cache = load_cache(path)
     assert cache[failing]["error"] == "TimeoutError: slow"
@@ -1534,14 +1535,24 @@ def test_extract_to_file_skips_cached_ids(tmp_path):
 
     calls.clear()
     again = extract_to_file([good, stale, errored, fresh], path, extract=extract)
-    assert again == {"extracted": 0, "errors": 0, "skipped_cached": 4}
+    assert again == {"extracted": 0, "errors": 0, "skipped_cached": 4, "missing": 0}
     assert calls == []
 
 
-def test_progress_log_carries_ids_and_status_only(tmp_path, caplog):
+def test_progress_log_carries_ids_and_status_only(tmp_path, caplog, monkeypatch):
     good = _older_experience(captured_at="2001-01-01T00:00:00Z")
     bad = _older_experience(captured_at="2001-01-02T00:00:00Z")
+    broken = _older_experience(captured_at="2001-01-03T00:00:00Z")
     _set_content(bad, "reprocess review explodes")
+    _set_content(broken, "reprocess writer explodes")
+    real_writer = reprocess_module.write_claim_for_experience
+
+    def writer(cursor, experience_id, *args, **kwargs):
+        if experience_id == broken:
+            raise RuntimeError("Qwxplorb secret row")
+        return real_writer(cursor, experience_id, *args, **kwargs)
+
+    monkeypatch.setattr(reprocess_module, "write_claim_for_experience", writer)
 
     def review(content):
         if content == "reprocess review explodes":
@@ -1554,17 +1565,44 @@ def test_progress_log_carries_ids_and_status_only(tmp_path, caplog):
             [_cached("Qwxplorb Privatus", "person", "Qwxplorb Hushed", "concept")],
         ),
         _record(bad, []),
+        _record(
+            broken,
+            [_cached("Qwxplorb Privatus", "person", "Qwxplorb Hushed", "concept")],
+        ),
     )
 
     with caplog.at_level("INFO", logger="openbrain.brain.reprocess"):
-        _run(tmp_path, cache, review=review, ids=[good, bad])
+        _run(tmp_path, cache, review=review, ids=[good, bad, broken])
 
     records = [r for r in caplog.records if r.name == "openbrain.brain.reprocess"]
     info = [r.getMessage() for r in records if r.levelname == "INFO"]
     warnings = [r.getMessage() for r in records if r.levelname == "WARNING"]
-    assert len(info) == 2
+    assert len(info) == 3
     assert good in info[0] and "applied" in info[0]
     assert bad in info[1] and "skipped (review failed)" in info[1]
-    assert warnings == [f"reprocess: {bad} review failed (OSError)"]
+    assert broken in info[2] and "skipped (write failed: RuntimeError)" in info[2]
+    assert warnings == [
+        f"reprocess: {bad} review failed (OSError)",
+        f"reprocess: {broken} write failed (RuntimeError)",
+    ]
     for message in info + warnings:
         assert "Qwxplorb" not in message
+
+
+def test_extract_to_file_records_malformed_return_and_continues(tmp_path):
+    malformed = _seed_experience(status="complete")
+    _set_content(malformed, "reprocess extractor malformed")
+    after = _seed_experience(status="complete")
+    path = tmp_path / "extractions.jsonl"
+
+    def extract(*, experience_id, content, captured_at):
+        if content == "reprocess extractor malformed":
+            return {}
+        return {"claims": []}
+
+    result = extract_to_file([malformed, after], path, extract=extract)
+
+    assert result == {"extracted": 1, "errors": 1, "skipped_cached": 0, "missing": 0}
+    cache = load_cache(path)
+    assert cache[malformed]["error"] == "KeyError: 'claims'"
+    assert cache[after]["claims"] == []

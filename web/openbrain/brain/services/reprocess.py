@@ -21,8 +21,9 @@ from openbrain.brain.services.claim_writer import (
 )
 from openbrain.brain.services.name_matching import _normalize
 
-_logger = logging.getLogger(__name__)
-_progress = logging.getLogger("openbrain.brain.reprocess")
+# One named logger for the module, so the command's progress stream carries every
+# line, write failures included.
+_logger = logging.getLogger("openbrain.brain.reprocess")
 
 PROMPT_SHA256 = hashlib.sha256(CLAIM_SYSTEM_PROMPT.encode()).hexdigest()
 
@@ -854,13 +855,14 @@ def extract_to_file(ids: list[str], path, *, extract) -> dict:
     torn = (
         path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n")
     )
-    result = {"extracted": 0, "errors": 0, "skipped_cached": 0}
+    result = {"extracted": 0, "errors": 0, "skipped_cached": 0, "missing": 0}
     with path.open("a") as out:
         if torn:
             out.write("\n")
         for experience_id in ids:
             row = _read_experience(experience_id)
             if row is None:
+                result["missing"] += 1
                 continue
             content, captured_at = row
             cached = cache.get(experience_id)
@@ -868,24 +870,22 @@ def extract_to_file(ids: list[str], path, *, extract) -> dict:
                 result["skipped_cached"] += 1
                 continue
             try:
-                extracted = extract(
+                claims = extract(
                     experience_id=experience_id,
                     content=content,
                     captured_at=captured_at,
-                )
+                )["claims"]
             except Exception as err:  # noqa: BLE001 — record it and keep going.
                 record = extraction_record(
                     experience_id, content, error=f"{type(err).__name__}: {err}"
                 )
                 result["errors"] += 1
             else:
-                record = extraction_record(
-                    experience_id, content, claims=extracted["claims"]
-                )
+                record = extraction_record(experience_id, content, claims=claims)
                 result["extracted"] += 1
             out.write(json.dumps(record) + "\n")
             out.flush()
-            _progress.info(
+            _logger.info(
                 "extract: %s %s",
                 experience_id,
                 "error" if "error" in record else "ok",
@@ -916,7 +916,7 @@ def _replay_one(
     try:
         review_surface = review(content)
     except Exception as err:  # noqa: BLE001 — no review means no write (item 38).
-        _progress.warning(
+        _logger.warning(
             "reprocess: %s review failed (%s)", experience_id, type(err).__name__
         )
         return _report_entry(experience_id, "skipped", "review failed")
@@ -992,7 +992,7 @@ def run_reprocess(
             entries.append(entry)
             report.write(json.dumps(entry) + "\n")
             report.flush()
-            _progress.info(
+            _logger.info(
                 "reprocess: %d/%d %s %s%s",
                 index,
                 len(selected),
