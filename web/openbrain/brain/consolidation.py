@@ -28,7 +28,13 @@ MAX_CONSOLIDATION_ATTEMPTS = 3
 # v2 (#11) is the first prompt that carries the excluded-predicate families.
 # Bump this with every behavior-changing prompt edit — it is what lets a backfill
 # tell v1 claims apart from v2 ones.
-CONSOLIDATION_EXTRACTED_BY = "anthropic/claude-haiku-4.5-consolidation-v3"
+# v4 (#129) reviews extracted entity names with spaCy before binding, so v4
+# claims can differ from v3 ones on the same experience even with the same prompt.
+CONSOLIDATION_EXTRACTED_BY = "anthropic/claude-haiku-4.5-consolidation-v4"
+# Claims written when the spaCy review did not run (no reviewer, or it raised)
+# carry this suffix, so they can be found and reprocessed without the logs.
+UNREVIEWED_SUFFIX = "-unreviewed"
+CONSOLIDATION_UNREVIEWED_EXTRACTED_BY = CONSOLIDATION_EXTRACTED_BY + UNREVIEWED_SUFFIX
 
 
 def decide_after_failure(
@@ -95,6 +101,7 @@ def handle_notification(
     max_attempts: int = MAX_CONSOLIDATION_ATTEMPTS,
     extracted_by: str = CONSOLIDATION_EXTRACTED_BY,
     logger=None,
+    review=None,
 ) -> dict:
     """Handle one consolidation notification for ``experience_id``.
 
@@ -143,7 +150,24 @@ def handle_notification(
             "error": str(err),
         }
 
+    review_surface = None
+    spacy_ms = 0.0
+    if review is not None:
+        started = time.perf_counter()
+        try:
+            review_surface = review(row["content"])
+        except Exception as err:  # noqa: BLE001 — review is advisory; never fail the row.
+            logger.warning(
+                "consolidation: %s surface review unavailable, continuing without (%s)",
+                experience_id,
+                type(err).__name__,
+            )
+        spacy_ms = (time.perf_counter() - started) * 1000
+
+    if review_surface is None:
+        extracted_by += UNREVIEWED_SUFFIX
     acc = new_accumulator()
+    acc["spacy_ms"] = round(spacy_ms)
     try:
         with transaction.atomic(), brain_cursor() as cursor:
             # What the capture already resolved wins over re-resolving the surfaces
@@ -158,6 +182,7 @@ def handle_notification(
                     extracted_by,
                     acc,
                     bindings,
+                    review_surface,
                 )
             cursor.execute(_SET_STATUS_SQL, ["complete", row["id"]])
     except Exception as err:  # noqa: BLE001 — a failed write is also a retry.
@@ -178,12 +203,20 @@ def handle_notification(
         }
 
     logger.info(
-        "consolidation: %s attempt=%s complete claims=%s skipped_self=%s queued=%s",
+        "consolidation: %s attempt=%s complete claims=%s skipped_self=%s queued=%s "
+        "surfaces_repaired=%s surfaces_dropped=%s surfaces_flagged=%s "
+        "claims_skipped_surface=%s open_loops_detected=%s spacy_ms=%s",
         experience_id,
         attempts,
         acc["claims_inserted"],
         acc["claims_skipped_self"],
         acc["provisional_binds_queued"],
+        acc["surfaces_repaired"],
+        acc["surfaces_dropped"],
+        acc["surfaces_flagged"],
+        acc["claims_skipped_surface"],
+        acc["open_loops_detected"],
+        acc["spacy_ms"],
     )
     return {
         "experience_id": experience_id,
@@ -193,6 +226,12 @@ def handle_notification(
         "claim_sources_inserted": acc["claim_sources_inserted"],
         "claims_skipped_self": acc["claims_skipped_self"],
         "provisional_binds_queued": acc["provisional_binds_queued"],
+        "surfaces_repaired": acc["surfaces_repaired"],
+        "surfaces_dropped": acc["surfaces_dropped"],
+        "surfaces_flagged": acc["surfaces_flagged"],
+        "claims_skipped_surface": acc["claims_skipped_surface"],
+        "open_loops_detected": acc["open_loops_detected"],
+        "spacy_ms": acc["spacy_ms"],
     }
 
 

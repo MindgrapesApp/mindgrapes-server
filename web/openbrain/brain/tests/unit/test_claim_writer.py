@@ -3,6 +3,7 @@
 
 import pytest
 
+from openbrain.brain.nlp.surfaces import Verdict
 from openbrain.brain.services import claim_writer
 from openbrain.brain.services.claim_writer import (
     MATCH_THRESHOLD,
@@ -203,6 +204,12 @@ def test_new_accumulator_shape():
         "literal_objects_fell_back": 0,
         "claims_skipped_self": 0,
         "provisional_binds_queued": 0,
+        "surfaces_repaired": 0,
+        "surfaces_dropped": 0,
+        "surfaces_flagged": 0,
+        "claims_skipped_surface": 0,
+        "open_loops_detected": 0,
+        "spacy_ms": 0,
     }
 
 
@@ -252,3 +259,184 @@ def test_is_owner_self_reference_true(name):
 )
 def test_is_owner_self_reference_false(name):
     assert is_owner_self_reference(name) is False
+
+
+# #129: the per-experience surface reviewer repairs or drops names before binding.
+class _Cursor:
+    def execute(self, *_a, **_k):
+        pass
+
+
+@pytest.fixture
+def writer(monkeypatch):
+    """claim_writer with binding and SQL stubbed; records what got bound."""
+    bound = []
+
+    def _bind(_cursor, _eid, name, kind, _emb, _acc, bindings):
+        found = lookup_binding(bindings, name, kind) if bindings else None
+        bound.append((name, kind, found))
+        return found or f"new:{name}"
+
+    monkeypatch.setattr(claim_writer, "_bind_entity", _bind)
+    monkeypatch.setattr(claim_writer, "dictfetchall", lambda _c: [{"id": "c1"}])
+    return bound
+
+
+def _write(claim, review_surface=None, bindings=None):
+    acc = new_accumulator()
+    claim_writer.write_claim_for_experience(
+        _Cursor(), "exp-1", None, claim, "test", acc, bindings, review_surface
+    )
+    return acc
+
+
+def test_dropped_subject_skips_claim(writer):
+    def review(name, kind):
+        if name == "B":
+            return Verdict("drop", name, "no_proper_noun")
+        return Verdict("keep", name, "ok")
+
+    acc = _write(_claim(), review)
+
+    assert acc["claims_inserted"] == 0
+    assert acc["claims_skipped_surface"] == 1
+    assert acc["surfaces_dropped"] == 1
+    assert writer == []
+
+
+def test_dropped_object_skips_claim(writer):
+    def review(name, kind):
+        if name == "Initech":
+            return Verdict("drop", name, "open_loop_shape")
+        return Verdict("keep", name, "ok")
+
+    acc = _write(_claim("org"), review)
+
+    assert acc["claims_inserted"] == 0
+    assert acc["claims_skipped_surface"] == 1
+    assert writer == []  # the subject is not minted for a claim that is skipped
+
+
+def test_repaired_surface_uses_capture_binding(writer):
+    index = build_binding_index([_binding("e1", "Dana")])
+    claim = _claim("org") | {"subject": "reconnect with Dana"}
+
+    def review(name, kind):
+        if name == "reconnect with Dana":
+            return Verdict("repair", "Dana", "open_loop_shape")
+        return Verdict("keep", name, "ok")
+
+    acc = _write(claim, review, index)
+
+    assert writer[0] == ("Dana", "person", "e1")
+    assert acc["surfaces_repaired"] == 1
+    assert acc["claims_inserted"] == 1
+
+
+def test_flagged_counts_regardless_of_action(writer):
+    def review(name, kind):
+        return Verdict("keep", name, "kind_unsupported", flagged=True)
+
+    acc = _write(_claim(), review)
+
+    assert acc["surfaces_flagged"] == 2
+    assert acc["claims_inserted"] == 1
+
+
+def test_concept_object_is_not_reviewed(writer, monkeypatch):
+    monkeypatch.setattr(claim_writer, "_resolve_top", lambda *a: None)
+    seen = []
+
+    def review(name, kind):
+        seen.append(kind)
+        return Verdict("keep", name, "ok")
+
+    _write(_claim("concept"), review)
+
+    assert seen == ["person"]
+
+
+def test_reviewer_exception_on_one_surface_is_keep(writer):
+    def review(name, kind):
+        raise RuntimeError("boom")
+
+    acc = _write(_claim(), review)
+
+    assert acc["claims_inserted"] == 1
+    assert [b[0] for b in writer] == ["B", "Initech"]
+
+
+def test_no_reviewer_is_unchanged_behavior(writer):
+    acc = _write(_claim())
+
+    assert acc["claims_inserted"] == 1
+    assert [b[0] for b in writer] == ["B", "Initech"]
+    assert acc["surfaces_repaired"] == acc["surfaces_dropped"] == 0
+    assert acc["surfaces_flagged"] == acc["claims_skipped_surface"] == 0
+
+
+class _RecordingCursor:
+    claim_params = None
+
+    def execute(self, sql, params=None):
+        if params and len(params) == 6:
+            self.claim_params = params
+
+
+def test_capture_bound_subject_skips_review(writer):
+    index = build_binding_index([_binding("e1", "B")])
+    seen = []
+
+    def review(name, kind):
+        seen.append(name)
+        if name == "B":
+            return Verdict("drop", name, "no_proper_noun")
+        return Verdict("keep", name, "ok")
+
+    acc = _write(_claim("org"), review, index)
+
+    assert seen == ["Initech"]
+    assert acc["claims_inserted"] == 1
+    assert acc["claims_skipped_surface"] == 0
+
+
+def test_capture_bound_object_skips_review(writer):
+    index = build_binding_index([_binding("o1", "Initech", kind="org")])
+    seen = []
+
+    def review(name, kind):
+        seen.append(name)
+        return Verdict("keep", name, "ok")
+
+    acc = _write(_claim("org"), review, index)
+
+    assert seen == ["B"]
+    assert acc["claims_inserted"] == 1
+
+
+def test_repaired_object_is_bound_under_the_repaired_name(writer):
+    index = build_binding_index([_binding("o1", "Acme", kind="org")])
+    claim = _claim("org") | {"object": "visit Acme"}
+
+    def review(name, kind):
+        if name == "visit Acme":
+            return Verdict("repair", "Acme", "open_loop_shape")
+        return Verdict("keep", name, "ok")
+
+    cursor = _RecordingCursor()
+    claim_writer.write_claim_for_experience(
+        cursor, "exp-1", None, claim, "test", new_accumulator(), index, review
+    )
+
+    assert cursor.claim_params[3] == "o1"
+
+
+def test_open_loop_shape_verdicts_are_counted_for_any_action(writer):
+    def review(name, kind):
+        if name == "B":
+            return Verdict("repair", "Bee", "open_loop_shape")
+        return Verdict("keep", name, "open_loop_shape", flagged=True)
+
+    acc = _write(_claim(), review)
+
+    assert acc["open_loops_detected"] == 2

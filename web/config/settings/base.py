@@ -252,3 +252,6 @@ BRAIN_VISION_FN = "openbrain.brain.vision.describe_image"
 # a full-resolution phone photo (HEIC/JPEG); the MCP base64 door stays far
 # smaller (image_captures.MAX_BASE64_CHARS).
 MAX_IMAGE_UPLOAD_BYTES = env.int("MAX_IMAGE_UPLOAD_BYTES", default=12 * 1024 * 1024)
+
+# spaCy pipeline the consolidation worker loads (worker image only; #129).
+SPACY_MODEL = env("SPACY_MODEL", default="en_core_web_trf")

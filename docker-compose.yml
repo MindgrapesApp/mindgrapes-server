@@ -36,6 +36,7 @@ services:
     build:
       context: ./web
       dockerfile: Dockerfile
+      target: app
     image: openbrain-web:local
     container_name: openbrain-web
     restart: unless-stopped
@@ -109,12 +110,19 @@ services:
       timeout: 3s
       retries: 5
 
-  # Python consolidation worker (epic #117, Slice D). Same image; holds a
+  # Python consolidation worker (epic #117, Slice D). Worker image stage (web code
+  # plus spaCy, #129); holds a
   # dedicated LISTEN brain_consolidate connection and runs claim extraction per
   # row the pg_cron tick hands it. A standalone service so consolidation runs
   # independently of the MCP service.
   consolidation:
-    image: openbrain-web:local
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      target: worker
+      args:
+        SPACY_MODEL: ${SPACY_MODEL:-en_core_web_trf}
+    image: openbrain-worker:local
     container_name: openbrain-consolidation
     restart: unless-stopped
     depends_on:
@@ -128,6 +136,7 @@ services:
       DJANGO_SETTINGS_MODULE: config.settings.production
       PGHOST: postgres
       PGPORT: "5432"
+      SPACY_MODEL: ${SPACY_MODEL:-en_core_web_trf}
     entrypoint: ["python", "manage.py"]
     command: ["run_consolidation"]
 

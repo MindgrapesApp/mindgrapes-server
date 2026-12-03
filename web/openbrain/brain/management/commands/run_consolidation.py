@@ -4,7 +4,9 @@
 import logging
 import signal
 import threading
+import time
 
+from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import connection
 
@@ -38,6 +40,46 @@ class Command(BaseCommand):
                 raise SystemExit(1) from exc
             self.stdout.write("[migrate] schema up to date")
 
+        # Imported here so the web container, which has no spaCy, can still
+        # import this module (#129).
+        try:
+            from openbrain.brain.nlp.pipeline import (
+                KnownNames,
+                ModelNotInstalled,
+                db_reviewer,
+                load_known_names,
+                load_pipeline,
+            )
+        except ImportError as exc:
+            self.stderr.write(
+                self.style.ERROR(
+                    "[nlp] FATAL: spaCy is not installed; run the worker image"
+                )
+            )
+            raise SystemExit(1) from exc
+
+        try:
+            nlp = load_pipeline(settings.SPACY_MODEL)
+            with connection.cursor() as cursor:
+                known = KnownNames(nlp, load_known_names(cursor))
+        except ModelNotInstalled as exc:
+            self.stderr.write(
+                self.style.ERROR(
+                    f"[nlp] FATAL: spaCy model '{settings.SPACY_MODEL}' is not installed"
+                )
+            )
+            raise SystemExit(1) from exc
+        logger.info(
+            "consolidation: spaCy model %s loaded with %d known names",
+            settings.SPACY_MODEL,
+            len(known.names),
+        )
+        self.stdout.write(
+            f"[nlp] spaCy model {settings.SPACY_MODEL} loaded, "
+            f"{len(known.names)} known names"
+        )
+        review_with_known_names = db_reviewer(nlp, known, connection.cursor)
+
         stop_event = threading.Event()
 
         def _stop(signum, _frame):
@@ -51,10 +93,22 @@ class Command(BaseCommand):
             # Self-heal the work connection after a DB blip before each unit of
             # work; the dedicated LISTEN connection has its own reconnect loop.
             connection.close_if_unusable_or_obsolete()
+
+            def _review(content):
+                started = time.perf_counter()
+                reviewer = review_with_known_names(content)
+                logger.debug(
+                    "consolidation: %s spaCy parse %.0f ms",
+                    experience_id,
+                    (time.perf_counter() - started) * 1000,
+                )
+                return reviewer
+
             handle_notification(
                 experience_id,
                 extract=default_consolidation_extractor,
                 logger=logger,
+                review=_review,
             )
 
         self.stdout.write("consolidation worker starting; LISTEN brain_consolidate")

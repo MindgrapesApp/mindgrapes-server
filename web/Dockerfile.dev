@@ -2,7 +2,7 @@
 # Runs uvicorn with --reload for hot reloading; deps via uv. Source is
 # bind-mounted in docker-compose.dev.yml, so edits reflect without rebuild.
 
-FROM python:3.12-slim
+FROM python:3.12-slim AS dev
 
 # uv for dependency installation.
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
@@ -33,3 +33,19 @@ CMD ["uvicorn", "config.asgi:application", \
      "--reload-include", "*.html", \
      "--reload-include", "*.css", \
      "--reload-include", "*.js"]
+
+# Consolidation worker (#129): the dev image plus spaCy and one model. Only the
+# dev consolidation service builds this target. torch (CPU wheel) is installed
+# only for transformer (_trf) models.
+FROM dev AS worker
+ARG SPACY_MODEL=en_core_web_sm
+ARG SPACY_MODEL_VERSION=3.8.0
+ENV SPACY_MODEL=${SPACY_MODEL}
+USER root
+RUN uv pip install --system --no-cache -r pyproject.toml --extra nlp \
+ && if [ "${SPACY_MODEL%_trf}" != "${SPACY_MODEL}" ]; then \
+      uv pip install --system --no-cache torch --index-url https://download.pytorch.org/whl/cpu; \
+    fi \
+ && uv pip install --system --no-cache \
+      "https://github.com/explosion/spacy-models/releases/download/${SPACY_MODEL}-${SPACY_MODEL_VERSION}/${SPACY_MODEL}-${SPACY_MODEL_VERSION}-py3-none-any.whl"
+USER appuser

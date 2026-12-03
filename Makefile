@@ -51,11 +51,17 @@ dev-test-integration:  ## Run brain.* + mcp integration tests against the dev Po
 	$(DEV_COMPOSE) exec web python -m pytest \
 		openbrain/brain/tests/integration openbrain/mcp/tests/integration \
 		openbrain/core/tests/integration \
-		-m integration --ds=config.settings.test_integration
+		-m integration --ds=config.settings.test_integration \
+		--ignore-glob='*nlp*'
+	# spaCy-dependent tests (*nlp*) run in the worker image; exit 5 = none yet.
+	$(DEV_COMPOSE) exec consolidation sh -c 'set -- openbrain/brain/tests/integration/*nlp*; \
+		[ -e "$$1" ] || exit 0; \
+		python -m pytest "$$@" -m integration --ds=config.settings.test_integration; \
+		rc=$$?; [ $$rc -eq 5 ] && exit 0; exit $$rc'
 
-# Host port of the dev Postgres (docker-compose.dev.yml maps 5433); override if
+# Host port of the dev Postgres (docker-compose.dev.yml maps 5435); override if
 # remapped, e.g. `make dev-test-e2e PGPORT=5435`.
-PGPORT ?= 5433
+PGPORT ?= 5435
 
 dev-test-e2e:     ## Run the Playwright bulk-retract e2e on the host against the dev Postgres
 	cd web && PGHOST=localhost PGPORT=$(PGPORT) POSTGRES_DB=openbrain_dev \

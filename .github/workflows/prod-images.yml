@@ -21,6 +21,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: ./web
+          target: app
           push: false
           load: true
           tags: openbrain-web:ci
@@ -38,3 +39,21 @@ jobs:
             -e SECRET_KEY=ci-dummy-not-a-secret \
             -e POSTGRES_DB=ci -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci \
             openbrain-web:ci manage.py check
+
+      # The consolidation worker stage adds spaCy, torch (CPU) and the model.
+      # Smoke-test that the model named by SPACY_MODEL actually loads (#129).
+      - name: Build prod worker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./web
+          target: worker
+          push: false
+          load: true
+          tags: openbrain-worker:ci
+          cache-from: type=gha,scope=worker
+          cache-to: type=gha,mode=max,scope=worker
+
+      - name: Load the spaCy model inside the prod worker image
+        run: |
+          docker run --rm --entrypoint python openbrain-worker:ci \
+            -c "import spacy, os; spacy.load(os.environ['SPACY_MODEL'])"

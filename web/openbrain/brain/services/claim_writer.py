@@ -1,7 +1,11 @@
 # ABOUTME: Per-experience claim writer for the consolidation pipeline.
 # ABOUTME: resolve-or-create subject/object entities, then insert claims + claim_sources.
 
+import logging
+from collections.abc import Callable
+
 from openbrain.brain.db import dictfetchall
+from openbrain.brain.nlp.surfaces import Verdict
 from openbrain.brain.services.entity_resolver import resolve_or_create_entity
 from openbrain.brain.services.name_matching import (
     REUSE_THRESHOLD,
@@ -12,6 +16,8 @@ from openbrain.brain.services.reviews import (
     SOURCE_CLAIM,
     open_provisional_binding_on_cursor,
 )
+
+_logger = logging.getLogger(__name__)
 
 # brain.mentions.field is ('people','topics') and this path writes no mention, so
 # the value is free — it rides in the disambiguation context to say which surface
@@ -160,7 +166,63 @@ def new_accumulator() -> dict:
         "literal_objects_fell_back": 0,
         "claims_skipped_self": 0,
         "provisional_binds_queued": 0,
+        "surfaces_repaired": 0,
+        "surfaces_dropped": 0,
+        "surfaces_flagged": 0,
+        "claims_skipped_surface": 0,
+        "open_loops_detected": 0,
+        "spacy_ms": 0,
     }
+
+
+def _review_surface(
+    review_surface: Callable[[str, str], Verdict],
+    experience_id: str,
+    name: str,
+    kind: str,
+    acc: dict,
+) -> Verdict | None:
+    """Run the injected reviewer for one surface; None when it raises (treated as keep).
+
+    Logs the reason, never the surface text: production surfaces are personal data.
+    """
+    try:
+        verdict = review_surface(name, kind)
+    except Exception as err:  # noqa: BLE001 — one bad surface must not fail the experience.
+        _logger.warning(
+            "surface review failed for %s kind=%s (%s)",
+            experience_id,
+            kind,
+            type(err).__name__,
+        )
+        return None
+    if verdict.reason == "open_loop_shape":
+        acc["open_loops_detected"] += 1
+    if verdict.flagged:
+        acc["surfaces_flagged"] += 1
+        _logger.info(
+            "surface flagged for %s kind=%s reason=%s",
+            experience_id,
+            kind,
+            verdict.reason,
+        )
+    if verdict.action == "repair":
+        acc["surfaces_repaired"] += 1
+        _logger.info(
+            "surface repaired for %s kind=%s reason=%s",
+            experience_id,
+            kind,
+            verdict.reason,
+        )
+    elif verdict.action == "drop":
+        acc["surfaces_dropped"] += 1
+        _logger.info(
+            "surface dropped for %s kind=%s reason=%s",
+            experience_id,
+            kind,
+            verdict.reason,
+        )
+    return verdict
 
 
 def _object_should_be_literal(claim: dict, top: dict | None) -> bool:
@@ -225,6 +287,48 @@ def _bind_entity(
     return outcome["entity_id"]
 
 
+def _review_claim_surfaces(
+    review_surface: Callable[[str, str], Verdict] | None,
+    experience_id: str,
+    claim: dict,
+    bindings: dict | None,
+    acc: dict,
+) -> tuple[str, str] | None:
+    """The (subject, object) names to bind after review, or None to skip the claim.
+
+    Both entity surfaces are reviewed before either is bound, so a dropped object
+    cannot leave a freshly minted subject behind. Concept and literal objects are
+    not reviewed, and a subject or object the capture already bound is trusted
+    as-is. A repaired surface is then looked up in the bindings under its new name.
+    """
+    subject_name, object_name = claim["subject"], claim["object"]
+    if review_surface is None:
+        return subject_name, object_name
+    skip = False
+    if not (bindings and lookup_binding(bindings, subject_name, claim["subject_kind"])):
+        verdict = _review_surface(
+            review_surface, experience_id, subject_name, claim["subject_kind"], acc
+        )
+        if verdict is not None:
+            skip = verdict.action == "drop"
+            if verdict.action == "repair":
+                subject_name = verdict.surface
+    if claim["object_kind"] != "concept" and not (
+        bindings and lookup_binding(bindings, object_name, claim["object_kind"])
+    ):
+        verdict = _review_surface(
+            review_surface, experience_id, object_name, claim["object_kind"], acc
+        )
+        if verdict is not None:
+            skip = skip or verdict.action == "drop"
+            if verdict.action == "repair":
+                object_name = verdict.surface
+    if skip:
+        acc["claims_skipped_surface"] += 1
+        return None
+    return subject_name, object_name
+
+
 def write_claim_for_experience(
     cursor,
     experience_id: str,
@@ -233,6 +337,7 @@ def write_claim_for_experience(
     extracted_by: str,
     acc: dict,
     bindings: dict | None = None,
+    review_surface: Callable[[str, str], Verdict] | None = None,
 ) -> None:
     """Resolve subject/object entities and insert one claim + its claim_source.
 
@@ -254,10 +359,15 @@ def write_claim_for_experience(
         acc["claims_skipped_self"] += 1
         return
 
+    names = _review_claim_surfaces(review_surface, experience_id, claim, bindings, acc)
+    if names is None:
+        return
+    subject_name, object_name = names
+
     subject_id = _bind_entity(
         cursor,
         experience_id,
-        claim["subject"],
+        subject_name,
         claim["subject_kind"],
         embedding,
         acc,
@@ -267,7 +377,7 @@ def write_claim_for_experience(
     object_entity_id: str | None = None
     object_literal: str | None = None
     bound_object = (
-        lookup_binding(bindings, claim["object"], claim["object_kind"])
+        lookup_binding(bindings, object_name, claim["object_kind"])
         if bindings
         else None
     )
@@ -278,9 +388,9 @@ def write_claim_for_experience(
     elif claim["object_kind"] == "concept":
         # Concept objects stay resolve-or-literal: routing them through the shared
         # resolver would mint an entity for every free-form quote it can't match.
-        top = _resolve_top(cursor, claim["object"], claim["object_kind"], embedding)
+        top = _resolve_top(cursor, object_name, claim["object_kind"], embedding)
         if _object_should_be_literal(claim, top):
-            object_literal = claim["object"]
+            object_literal = object_name
             acc["literal_objects_fell_back"] += 1
         else:
             object_entity_id = top["entity_id"]
@@ -288,7 +398,7 @@ def write_claim_for_experience(
         object_entity_id = _bind_entity(
             cursor,
             experience_id,
-            claim["object"],
+            object_name,
             claim["object_kind"],
             embedding,
             acc,
@@ -330,11 +440,19 @@ def write_claims_for_experience(
     extracted_by: str,
     acc: dict | None = None,
     bindings: dict | None = None,
+    review_surface: Callable[[str, str], Verdict] | None = None,
 ) -> dict:
     """Write every claim for one experience; return the accumulator."""
     a = acc if acc is not None else new_accumulator()
     for claim in claims:
         write_claim_for_experience(
-            cursor, experience_id, embedding, claim, extracted_by, a, bindings
+            cursor,
+            experience_id,
+            embedding,
+            claim,
+            extracted_by,
+            a,
+            bindings,
+            review_surface,
         )
     return a

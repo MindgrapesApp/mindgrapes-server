@@ -12,9 +12,11 @@ from django.db import connection
 from openbrain.brain.consolidation import (
     CONSOLIDATION_CHANNEL,
     CONSOLIDATION_EXTRACTED_BY,
+    CONSOLIDATION_UNREVIEWED_EXTRACTED_BY,
     handle_notification,
     run_consolidation_listener,
 )
+from openbrain.brain.nlp.surfaces import Verdict
 
 _VEC_SEED_LIT = "[" + ",".join(["0.05"] * 1536) + "]"
 
@@ -151,7 +153,7 @@ class TestHandleNotification:
             claims = cur.fetchall()
         assert len(claims) == 1
         assert claims[0][0] == "works_at"
-        assert claims[0][1] == CONSOLIDATION_EXTRACTED_BY
+        assert claims[0][1] == CONSOLIDATION_UNREVIEWED_EXTRACTED_BY
 
     def test_animal_object_creates_animal_entity(self):
         # #57: an animal-kind object binds to a dedicated 'animal' entity, not a
@@ -488,3 +490,43 @@ def test_real_notify_end_to_end(brain_db):
         stop.set()
         worker.join(timeout=5)
         _cleanup(eid, [subj, obj])
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("brain_write_txn")
+def test_reviewer_exception_does_not_fail_consolidation():
+    eid = _seed_inprogress()
+
+    def review(_content):
+        raise RuntimeError("simulated spaCy failure")
+
+    outcome = handle_notification(eid, extract=_mock_extract_ok, review=review)
+
+    assert outcome["status"] == "complete"
+    assert outcome["claims_inserted"] == 1
+    assert outcome["surfaces_repaired"] == 0
+    assert _status(eid)[0] == "complete"
+    assert _stamps(eid) == [CONSOLIDATION_UNREVIEWED_EXTRACTED_BY]
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("brain_write_txn")
+def test_reviewed_claims_carry_the_reviewed_stamp():
+    eid = _seed_inprogress()
+
+    def review(_content):
+        return lambda surface, _kind: Verdict("keep", surface, "ok")
+
+    handle_notification(eid, extract=_mock_extract_ok, review=review)
+
+    assert _stamps(eid) == [CONSOLIDATION_EXTRACTED_BY]
+
+
+def _stamps(eid):
+    with connection.cursor() as cur:
+        cur.execute(
+            "select extracted_by from brain.claim_sources "
+            "where experience_id = %s::uuid",
+            [eid],
+        )
+        return [r[0] for r in cur.fetchall()]
