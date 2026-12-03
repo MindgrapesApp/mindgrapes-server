@@ -9,10 +9,15 @@ import pytest
 pytest.importorskip("spacy", reason="spaCy is only installed in the worker image")
 
 from django.core.management import call_command  # noqa: E402
+from django.core.management.base import CommandError  # noqa: E402
 from django.db import connection  # noqa: E402
+from django.test import override_settings  # noqa: E402
 
 from openbrain.brain.consolidation import CONSOLIDATION_EXTRACTED_BY  # noqa: E402
-from openbrain.brain.services.reprocess import extraction_record  # noqa: E402
+from openbrain.brain.services.reprocess import (  # noqa: E402
+    extraction_record,
+    load_cache,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("brain_write_txn")]
 
@@ -57,6 +62,51 @@ def _seed():
             [older, exp, V3],
         )
     return exp, junk, older
+
+
+def _cache_file(tmp_path, exp):
+    cache = tmp_path / "extractions.jsonl"
+    cache.write_text(
+        json.dumps(extraction_record(exp, _CONTENT, claims=[_CLAIM])) + "\n"
+    )
+    return cache
+
+
+def _replay(tmp_path, exp, *extra, stdout=None):
+    report = tmp_path / "report.jsonl"
+    call_command(
+        "reprocess_claims",
+        "--skip-boot-gate",
+        "--extractions",
+        str(_cache_file(tmp_path, exp)),
+        "--report",
+        str(report),
+        "--ids",
+        exp,
+        *extra,
+        stdout=stdout or StringIO(),
+        stderr=StringIO(),
+    )
+    lines = [json.loads(line) for line in report.read_text().splitlines()]
+    return lines[0], lines[-1]["summary"]
+
+
+def _polarity(claim_id):
+    with connection.cursor() as cur:
+        cur.execute(
+            "select polarity::text from brain.claims where id = %s::uuid", [claim_id]
+        )
+        return cur.fetchone()[0]
+
+
+def _v4_sources(experience_id):
+    with connection.cursor() as cur:
+        cur.execute(
+            "select count(*) from brain.claim_sources "
+            "where experience_id = %s::uuid and extracted_by = %s",
+            [experience_id, CONSOLIDATION_EXTRACTED_BY],
+        )
+        return cur.fetchone()[0]
 
 
 def test_reprocess_rebinds_reconnect_phrase_to_dana(tmp_path):
@@ -104,3 +154,102 @@ def test_reprocess_rebinds_reconnect_phrase_to_dana(tmp_path):
     assert summary["run_id"] in out.getvalue()
     assert str(report) in out.getvalue()
     assert "reconnect with Dana" not in out.getvalue()
+
+
+def test_replay_without_apply_is_a_dry_run(tmp_path):
+    exp, _junk, older = _seed()
+
+    entry, summary = _replay(tmp_path, exp)
+
+    assert summary["dry_run"] is True
+    assert entry["status"] == "previewed"
+    assert _polarity(older) == "asserted"
+    assert _v4_sources(exp) == 0
+
+
+def test_keep_claims_ids_are_canonicalised(tmp_path):
+    exp, _junk, older = _seed()
+    keep = tmp_path / "keep.txt"
+    keep.write_text(older.upper() + "\n")
+
+    entry, _summary = _replay(tmp_path, exp, "--keep-claims", str(keep), "--apply")
+
+    assert entry["status"] == "applied"
+    assert _polarity(older) == "asserted"
+
+
+def test_ineligible_ids_are_named(tmp_path):
+    stray = str(uuid.uuid4())
+    report = tmp_path / "report.jsonl"
+    with pytest.raises(CommandError, match=stray):
+        call_command(
+            "reprocess_claims",
+            "--skip-boot-gate",
+            "--extractions",
+            str(_cache_file(tmp_path, stray)),
+            "--report",
+            str(report),
+            "--ids",
+            stray,
+            stdout=StringIO(),
+            stderr=StringIO(),
+        )
+    assert not report.exists()
+
+
+@override_settings(SPACY_MODEL="en_core_web_nonexistent")
+def test_missing_model_exits_before_any_write(tmp_path):
+    exp, _junk, older = _seed()
+    report = tmp_path / "report.jsonl"
+    err = StringIO()
+    with pytest.raises(SystemExit) as exc:
+        call_command(
+            "reprocess_claims",
+            "--skip-boot-gate",
+            "--extractions",
+            str(_cache_file(tmp_path, exp)),
+            "--report",
+            str(report),
+            "--ids",
+            exp,
+            "--apply",
+            stdout=StringIO(),
+            stderr=err,
+        )
+    assert exc.value.code == 1
+    assert "en_core_web_nonexistent" in err.getvalue()
+    assert not report.exists()
+    assert _polarity(older) == "asserted"
+
+
+@override_settings(OPENROUTER_API_KEY="itest-key")
+def test_extract_to_writes_one_record_per_selected_id(tmp_path, monkeypatch):
+    exp, _junk, _older = _seed()
+    calls = []
+
+    def extract(*, experience_id, content, captured_at):
+        calls.append(experience_id)
+        return {"claims": [_CLAIM]}
+
+    monkeypatch.setattr(
+        "openbrain.brain.management.commands.reprocess_claims."
+        "default_consolidation_extractor",
+        extract,
+    )
+    path = tmp_path / "extractions.jsonl"
+    out = StringIO()
+
+    call_command(
+        "reprocess_claims",
+        "--skip-boot-gate",
+        "--extract-to",
+        str(path),
+        "--ids",
+        exp,
+        stdout=out,
+        stderr=StringIO(),
+    )
+
+    assert calls == [exp]
+    assert load_cache(path)[exp]["claims"] == [_CLAIM]
+    assert "extracted=1" in out.getvalue()
