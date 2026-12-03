@@ -678,14 +678,30 @@ def _record(experience_id, claims):
 
 
 def _reprocess(experience_id, claims, *, dry_run=False, **kwargs):
-    return reprocess_experience(
+    return _run_checked(
         experience_id,
         record=_record(experience_id, claims),
+        dry_run=dry_run,
+        **kwargs,
+    )
+
+
+def _run_checked(experience_id, *, record, dry_run=False, **kwargs):
+    """Run reprocess_experience and assert item 62: no pre-existing entity changed."""
+    entities_before = _entity_snapshot()
+    report = reprocess_experience(
+        experience_id,
+        record=record,
         review_surface=_keep_all,
         run_id=RUN_ID,
         dry_run=dry_run,
         **kwargs,
     )
+    entities_after = _entity_snapshot()
+    assert {k: entities_after.get(k, "deleted") for k in entities_before} == (
+        entities_before
+    )
+    return report
 
 
 def _brain_counts(experience_id):
@@ -967,9 +983,7 @@ def test_content_changed_under_lock_skips():
         )
     counts = _brain_counts(exp)
 
-    report = reprocess_experience(
-        exp, record=record, review_surface=_keep_all, run_id=RUN_ID, dry_run=False
-    )
+    report = _run_checked(exp, record=record)
 
     assert report["status"] == "skipped"
     assert report["reason"] == "content changed"
@@ -977,8 +991,17 @@ def test_content_changed_under_lock_skips():
     assert _polarity(older) == "asserted"
 
 
-def test_not_eligible_under_lock_skips():
-    exp = _seed_experience(status="pending")
+@pytest.mark.parametrize("state", ["pending", "superseded", "deleted"])
+def test_not_eligible_under_lock_skips(state):
+    exp = _seed_experience(status="pending" if state == "pending" else "complete")
+    if state == "superseded":
+        _supersede(exp, _seed_experience(status="complete"))
+    elif state == "deleted":
+        with connection.cursor() as cur:
+            cur.execute(
+                "update brain.experiences set deleted_at = now() where id=%s::uuid",
+                [exp],
+            )
     counts = _brain_counts(exp)
 
     report = _reprocess(exp, [])
@@ -1022,3 +1045,22 @@ def test_retract_claims_on_cursor_skips_already_retracted():
     before = json.loads(before) if isinstance(before, str) else before
     assert before == {"polarity": "denied"}
     assert reason == "r"
+
+
+def test_older_stamps_widen_the_cutover():
+    exp = _seed_experience(status="complete")
+    subject = _seed_entity("Qwxplorb Ninefold")
+    migrated = _seed_claim(exp, subject, MIGRATION_STAMP, predicate="works_at")
+    seeded = _seed_claim(exp, subject, "seed:week-in-the-life", predicate="likes")
+
+    report = _reprocess(exp, [], dry_run=True)
+    assert report["retracted_claim_ids"] == []
+    assert report["dropped"] == []
+
+    report = _reprocess(exp, [], older_stamps=frozenset({MIGRATION_STAMP}))
+
+    assert report["retracted_claim_ids"] == [migrated]
+    assert _polarity(migrated) == "retracted"
+    assert _polarity(seeded) == "asserted"
+    before, _, _ = _manifest(exp)
+    assert before["older_claim_ids"] == [migrated]
