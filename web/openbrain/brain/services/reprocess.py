@@ -514,6 +514,7 @@ def _report_entry(experience_id: str, status: str, reason: str | None = None) ->
         "reason": reason,
         "v4_claims": 0,
         "kept": [],
+        "kept_by_flag": [],
         "dropped": [],
         "new": [],
         "suppressed": [],
@@ -541,18 +542,23 @@ def _claim_rows(cursor, claim_ids: list[str]) -> list[dict]:
     return [by_id[claim_id] for claim_id in claim_ids]
 
 
-def _diff(cursor, older: list[dict], v4_rows: list[dict]):
-    """Class older claims as kept-matching, shared or dropped; v4 claims as new."""
+def _diff(
+    cursor, older: list[dict], v4_rows: list[dict], keep_claim_ids: frozenset[str]
+):
+    """Class older claims as shared, kept by flag, kept-matching or dropped (in that
+    precedence); v4 claims whose key matches no older claim are new."""
     v4_keyed = key_claims(cursor, v4_rows)
     older_keyed = key_claims(cursor, older)
     v4_keys = {claim_key(k) for k in v4_keyed}
     older_keys = {claim_key(k) for k in older_keyed}
-    kept, shared, dropped = [], [], []
+    kept, kept_by_flag, shared, dropped = [], [], [], []
     for raw, keyed in zip(older, older_keyed, strict=True):
-        if claim_key(keyed) in v4_keys:
-            kept.append(raw)
-        elif raw["shared"]:
+        if raw["shared"]:
             shared.append(raw)
+        elif raw["claim_id"] in keep_claim_ids:
+            kept_by_flag.append(raw)
+        elif claim_key(keyed) in v4_keys:
+            kept.append(raw)
         else:
             dropped.append(raw)
     new = [
@@ -560,7 +566,7 @@ def _diff(cursor, older: list[dict], v4_rows: list[dict]):
         for raw, keyed in zip(v4_rows, v4_keyed, strict=True)
         if claim_key(keyed) not in older_keys
     ]
-    return kept, shared, dropped, new
+    return kept, kept_by_flag, shared, dropped, new
 
 
 def _reprocess_locked(
@@ -618,7 +624,9 @@ def _reprocess_locked(
         if claim_id is not None:
             v4_ids.append(claim_id)
 
-    kept, shared, dropped, new = _diff(cursor, older, _claim_rows(cursor, v4_ids))
+    kept, kept_by_flag, shared, dropped, new = _diff(
+        cursor, older, _claim_rows(cursor, v4_ids), keep_claim_ids
+    )
 
     sole = [raw["claim_id"] for raw in older if not raw["shared"]]
     honored = [claim_id for claim_id in sole if claim_id in keep_claim_ids]
@@ -649,6 +657,7 @@ def _reprocess_locked(
     entry.update(
         v4_claims=len(v4_ids),
         kept=_render_claims(cursor, kept),
+        kept_by_flag=_render_claims(cursor, kept_by_flag),
         dropped=_render_claims(cursor, dropped),
         new=_render_claims(cursor, new),
         suppressed=_render_claims(cursor, suppressed),
@@ -673,6 +682,10 @@ def reprocess_experience(
     keep_claim_ids: frozenset[str] = frozenset(),
 ) -> dict:
     """Replay one cached extraction in its own transaction: cut over, or preview."""
+    if validate_cached(record, "") == "extraction error":
+        # Only the error half of validate_cached applies here; the content hash is
+        # re-checked under the row lock, and the prompt check belongs to the caller.
+        return _report_entry(experience_id, "skipped", "extraction error")
     try:
         with transaction.atomic(), brain_cursor() as cursor:
             return _reprocess_locked(

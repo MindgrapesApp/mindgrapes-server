@@ -1064,3 +1064,52 @@ def test_older_stamps_widen_the_cutover():
     assert _polarity(seeded) == "asserted"
     before, _, _ = _manifest(exp)
     assert before["older_claim_ids"] == [migrated]
+
+
+def test_keep_flag_claim_reported_kept_by_flag_not_dropped():
+    exp = _seed_experience(status="complete")
+    person = _seed_entity("Qwxplorb Ninefold")
+    flagged = _seed_claim(
+        exp, person, V3, predicate="knows", object_literal="Qwxplorb Keeper"
+    )
+
+    report = _reprocess(exp, [], keep_claim_ids=frozenset({flagged}))
+
+    assert _polarity(flagged) == "asserted"
+    assert report["dropped"] == []
+    assert [c["object"] for c in report["kept_by_flag"]] == ["Qwxplorb Keeper"]
+
+
+def test_shared_claim_reported_as_shared_even_when_matching():
+    exp = _seed_experience(status="complete")
+    other = _seed_experience(status="complete")
+    person = _seed_entity("Qwxplorb Ninefold")
+    org = _seed_entity("Qwxplorb Holdings", kind="org")
+    _seed_mention(exp, person, "Qwxplorb Ninefold")
+    _seed_mention(exp, org, "Qwxplorb Holdings")
+    shared = _seed_claim(exp, person, V3, object_entity_id=org)
+    _add_source(shared, other, V3)
+
+    report = _reprocess(
+        exp, [_cached("Qwxplorb Ninefold", "person", "Qwxplorb Holdings", "org")]
+    )
+
+    assert [c["object"] for c in report["shared"]] == ["Qwxplorb Holdings"]
+    assert report["kept"] == []
+    assert _polarity(shared) == "asserted"
+    assert len(_v4_sources(exp)) == 1
+
+
+def test_extraction_error_record_skips_without_writes():
+    exp = _seed_experience(status="complete")
+    older = _seed_claim(exp, _seed_entity("Qwxplorb Ninefold"), V3)
+    content = _scalar("select content from brain.experiences where id=%s::uuid", [exp])
+    record = extraction_record(exp, content, error="TimeoutError")
+    counts = _brain_counts(exp)
+
+    report = _run_checked(exp, record=record)
+
+    assert report["status"] == "skipped"
+    assert report["reason"] == "extraction error"
+    assert _brain_counts(exp) == counts
+    assert _polarity(older) == "asserted"
