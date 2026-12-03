@@ -74,10 +74,6 @@ class Command(BaseCommand):
             settings.SPACY_MODEL,
             len(known.names),
         )
-        self.stdout.write(
-            f"[nlp] spaCy model {settings.SPACY_MODEL} loaded, "
-            f"{len(known.names)} known names"
-        )
         review_with_known_names = db_reviewer(nlp, known, connection.cursor)
 
         stop_event = threading.Event()
