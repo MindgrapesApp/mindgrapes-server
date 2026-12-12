@@ -156,6 +156,31 @@ def test_preview_lists_the_real_cascade():
     assert [m["id"] for m in cascade["merges"]] == [w["pair"]]
 
 
+def test_an_entity_only_a_claim_names_is_listed_as_orphaned():
+    # A claim-pass guess binds a claim's subject and writes no mention.
+    w = _world()
+    claim_only = _entity(f"Zqclaimonly {_tag()}")
+    _claim(claim_only, w["junk"], literal="claim-only fact")
+
+    cascade = retract_preview(VIEWER, [w["junk"]])["cascade"]
+
+    orphaned = [e["entity_id"] for e in cascade["entities_orphaned"]]
+    assert claim_only in orphaned
+
+
+def test_an_entity_kept_alive_by_a_surviving_claim_is_not_orphaned():
+    # Mentioned only by the junk note, but another live note supports a claim on it.
+    w = _world()
+    held = _entity(f"Zqheld {_tag()}")
+    _mention(w["junk"], held)
+    _claim(held, w["keeper"], literal="held fact")
+
+    cascade = retract_preview(VIEWER, [w["junk"]])["cascade"]
+
+    assert held not in [e["entity_id"] for e in cascade["entities_orphaned"]]
+    assert held in [e["entity_id"] for e in cascade["entities_kept"]]
+
+
 def test_batch_preview_counts_claims_whose_live_sources_are_all_in_the_batch():
     w = _world()
 

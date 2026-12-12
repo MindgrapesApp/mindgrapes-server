@@ -16,8 +16,8 @@ retract_preview and retract_experiences are the batch retract for the Search pag
 The cascade (#147): preview and apply run the same _CASCADE_*_SQL over the same
 live ids, so the confirm lists exactly what the retract will do: the claims it
 retracts (every live source is in the batch), how many claims survive on other
-notes, the entities left with no live mention, and the open review items tied to
-the notes. Retract cancels the pending guesses whose source note it retracts;
+notes, the entities left with no live mention and no live claim, and the open
+review items tied to the notes. Retract cancels the pending guesses whose source note it retracts;
 their tokens go on the experience's correction row (correction_events has no
 target_kind for a disambiguation). Retracts serialize on one advisory lock, so
 two concurrent retracts can't each see the other's note as a live source and
@@ -77,16 +77,41 @@ _CASCADE_CLAIMS_SQL = """
      order by subj.canonical_name, s.predicate, s.id
 """
 
-# Live entities the batch mentions (merged losers roll up to their live entity,
-# merged_into is one level deep per init/23), each flagged orphaned when no live
-# note outside the batch mentions it or anything merged into it.
+# Live entities the batch touches: mentioned by a batch note, or the subject or
+# object of a claim a batch note sources (a claim-pass guess binds a claim and
+# writes no mention). Merged losers roll up to their live entity (merged_into is
+# one level deep per init/23). Orphaned follows the husk rule (#143 S4) as it
+# will stand after the retract: no live mention from a note outside the batch,
+# and no live claim left once the batch's claims are retracted.
 _CASCADE_ENTITIES_SQL = """
     with sel as (select unnest(%(ids)s::uuid[]) as id),
-    mentioned as (
-        select distinct coalesce(e.merged_into, e.id) as root
+    retracting as (
+        select c.id
+          from brain.claims c
+         where c.polarity = 'asserted'
+           and exists (select 1 from brain.claim_sources cs
+                        where cs.claim_id = c.id
+                          and cs.experience_id in (select id from sel))
+           and not exists (
+               select 1
+                 from brain.claim_sources cs2
+                 join brain.experiences e2 on e2.id = cs2.experience_id
+                where cs2.claim_id = c.id
+                  and cs2.experience_id not in (select id from sel)
+                  and e2.deleted_at is null
+                  and e2.superseded_by is null)
+    ),
+    touched as (
+        select coalesce(e.merged_into, e.id) as root
           from brain.mentions m
           join brain.entities e on e.id = m.entity_id
          where m.experience_id in (select id from sel)
+        union
+        select coalesce(e.merged_into, e.id)
+          from brain.claim_sources cs
+          join brain.claims c on c.id = cs.claim_id
+          join brain.entities e on e.id in (c.subject_id, c.object_entity_id)
+         where cs.experience_id in (select id from sel)
     )
     select r.id::text as entity_id, r.canonical_name as name, r.kind::text as kind,
            not exists (
@@ -98,9 +123,18 @@ _CASCADE_ENTITIES_SQL = """
                   and m2.experience_id not in (select id from sel)
                   and x.deleted_at is null
                   and x.superseded_by is null
+           )
+           and not exists (
+               select 1
+                 from brain.entities x
+                 join brain.claims c
+                   on c.subject_id = x.id or c.object_entity_id = x.id
+                where (x.id = r.id or x.merged_into = r.id)
+                  and c.polarity <> 'retracted'
+                  and c.id not in (select id from retracting)
            ) as orphaned
-      from mentioned mt
-      join brain.entities r on r.id = mt.root
+      from touched t
+      join brain.entities r on r.id = t.root
      order by r.canonical_name, r.id
 """
 

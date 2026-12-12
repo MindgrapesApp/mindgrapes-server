@@ -177,6 +177,18 @@ def test_change_type_entity_split():
     assert _change_type("entity", before, after) == "split"
 
 
+def test_change_type_entity_forgotten_even_though_before_holds_its_name():
+    # #146 forget snapshots canonical_name in before; it is not a rename.
+    before = {"canonical_name": "zq_ledger.py", "kind": "concept", "aliases": []}
+    assert _change_type("entity", before, {"forgotten": True}) == "forget"
+
+
+def test_change_type_entity_kept_apart():
+    before = {"merge_candidate": "mc", "status": "pending"}
+    after = {"status": "kept_separate", "kept_apart_from": "other"}
+    assert _change_type("entity", before, after) == "keep_apart"
+
+
 # --- _format_row: chip, target/secondary links, diff, parsing ---
 
 

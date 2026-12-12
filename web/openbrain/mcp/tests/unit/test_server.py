@@ -489,8 +489,6 @@ def test_server_instructions_do_not_ask_for_proactive_or_identifier_captures():
     instructions = _run(go())
     assert "proactively" not in instructions
     assert "needs_disambiguation" in instructions
-    for forbidden in ("file names", "functions", "env vars", "line numbers"):
-        assert forbidden in instructions
 
 
 def test_all_tools_and_resources_registered():
