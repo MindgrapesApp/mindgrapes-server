@@ -2,7 +2,7 @@
 # ABOUTME: Names are made up; positives are code-shaped, negatives are products, domains, devices and plain words.
 import pytest
 
-from openbrain.brain.services.code_names import looks_like_source_code
+from openbrain.brain.services.code_names import is_code_entity, looks_like_source_code
 
 CODE = [
     "invoice_parser.py",
@@ -63,6 +63,16 @@ NOT_CODE = [
     "PR #635",
     "2026-04-08",
     "",
+    "Node.js",
+    "Vue.js",
+    "D3.js",
+    "photo.jpg",
+    "report.pdf",
+    "budget.xlsx",
+    "ada.lovelace@example.com",
+    "IMG_1234",
+    "DSC_0001",
+    "COVID_19",
 ]
 
 
@@ -74,3 +84,14 @@ def test_code_shaped_names_are_code(name):
 @pytest.mark.parametrize("name", NOT_CODE)
 def test_products_domains_devices_and_words_are_not_code(name):
     assert looks_like_source_code(name) is False
+
+
+@pytest.mark.parametrize("name", ["ada.lovelace", "deGrasse Tyson", "sam_client"])
+def test_people_and_animals_are_never_code(name):
+    assert is_code_entity(name, "person") is False
+    assert is_code_entity(name, "animal") is False
+
+
+def test_other_kinds_follow_the_name_rule():
+    assert is_code_entity("invoice_parser.py", "concept") is True
+    assert is_code_entity("Acme iOS", "org") is False

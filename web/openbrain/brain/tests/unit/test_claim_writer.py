@@ -446,25 +446,54 @@ def test_open_loop_shape_verdicts_are_counted_for_any_action(writer):
     assert acc["open_loops_detected"] == 2
 
 
-# #146: a claim about a source-code identifier is dropped before any entity is bound.
+# #146: a claim whose subject, or entity object, is a code name is dropped before
+# any entity is bound.
 @pytest.mark.parametrize(
-    ("subject", "object_name", "object_kind"),
+    ("subject", "subject_kind", "object_name", "object_kind"),
     [
-        ("invoice_parser.py", "Initech", "org"),
-        ("B", "compute_totals()", "concept"),
-        ("B", "billingQueue", "concept"),
+        ("invoice_parser.py", "concept", "Initech", "org"),
+        ("B", "person", "compute_totals()", "org"),
+        ("B", "person", "billingQueue", "event"),
     ],
 )
-def test_code_named_subject_or_object_skips_claim(
-    writer, subject, object_name, object_kind
+def test_code_named_subject_or_entity_object_skips_claim(
+    writer, subject, subject_kind, object_name, object_kind
 ):
-    claim = _claim(object_kind) | {"subject": subject, "object": object_name}
+    claim = _claim(object_kind) | {
+        "subject": subject,
+        "subject_kind": subject_kind,
+        "object": object_name,
+    }
 
     acc = _write(claim)
 
     assert acc["claims_inserted"] == 0
     assert acc["claims_skipped_code"] == 1
     assert writer == []
+
+
+def test_code_in_a_concept_object_is_kept_as_text(writer, monkeypatch):
+    # A decision or quote that mentions code keeps its words, but never binds
+    # to (or mints) an entity.
+    resolved = []
+    monkeypatch.setattr(
+        claim_writer, "_resolve_top", lambda *a, **k: resolved.append(a) or None
+    )
+    claim = _claim("concept") | {"object": "rename user_id to account_id"}
+
+    acc = _write(claim)
+
+    assert acc["claims_inserted"] == 1
+    assert acc["claims_skipped_code"] == 0
+    assert acc["literal_objects_fell_back"] == 1
+    assert resolved == []
+
+
+def test_a_person_is_never_skipped_as_code(writer):
+    acc = _write(_claim("org") | {"subject": "sam_client"})
+
+    assert acc["claims_inserted"] == 1
+    assert acc["claims_skipped_code"] == 0
 
 
 def test_plain_names_still_write_the_claim(writer):

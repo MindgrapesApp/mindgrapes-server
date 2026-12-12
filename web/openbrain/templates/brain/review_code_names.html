@@ -39,6 +39,11 @@
             <span class="is-size-7 has-text-grey">
               {{ r.notes }} note{{ r.notes|pluralize }}, {{ r.claims }} claim{{ r.claims|pluralize }}{% if r.merged %}, {{ r.merged }} merged duplicate{{ r.merged|pluralize }}{% endif %}
             </span>
+            {% if r.kept_names %}
+              <p class="is-size-7 has-text-grey ml-5" data-testid="code-name-kept">
+                Kept and split off, since not code: {{ r.kept_names|join:", " }}
+              </p>
+            {% endif %}
           </li>
         {% endfor %}
       </ul>

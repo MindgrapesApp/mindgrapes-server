@@ -6,7 +6,10 @@ from collections.abc import Callable
 
 from openbrain.brain.db import dictfetchall
 from openbrain.brain.nlp.surfaces import Verdict
-from openbrain.brain.services.code_names import looks_like_source_code
+from openbrain.brain.services.code_names import (
+    is_code_entity,
+    looks_like_source_code,
+)
 from openbrain.brain.services.entity_resolver import resolve_or_create_entity
 from openbrain.brain.services.name_matching import (
     REUSE_THRESHOLD,
@@ -367,9 +370,9 @@ def write_claim_for_experience(
     ("I met Jim", "Jim knows me") is DROPPED rather than written: there is no owner
     self-entity to bind it to yet (#48), and the alternative — a `person` entity
     named "I" — is silent data corruption on the most common capture shape (#56).
-    A claim whose subject or object is a source-code identifier
-    (``looks_like_source_code``) is dropped too: the owner chose not to remember
-    code (#146).
+    A claim whose subject, or entity object, is a source-code identifier
+    (``is_code_entity``) is dropped too: the owner chose not to remember code
+    (#146). A concept object that mentions code is kept as literal text.
 
     ``repoints`` maps entity ids to the ids a human already chose; it is applied once
     to the final subject and object ids. ``skip_claim`` receives the resulting claim
@@ -381,8 +384,9 @@ def write_claim_for_experience(
     ):
         acc["claims_skipped_self"] += 1
         return None
-    if looks_like_source_code(claim["subject"]) or looks_like_source_code(
-        claim["object"]
+    if is_code_entity(claim["subject"], claim["subject_kind"]) or (
+        claim["object_kind"] != "concept"
+        and is_code_entity(claim["object"], claim["object_kind"])
     ):
         # #146: the owner chose not to remember source-code identifiers.
         acc["claims_skipped_code"] += 1
@@ -418,7 +422,13 @@ def write_claim_for_experience(
     elif claim["object_kind"] == "concept":
         # Concept objects stay resolve-or-literal: routing them through the shared
         # resolver would mint an entity for every free-form quote it can't match.
-        top = _resolve_top(cursor, object_name, claim["object_kind"], embedding)
+        # A concept object naming code stays text: the decision or quote keeps its
+        # words, but never binds to a code entity (#146).
+        top = (
+            None
+            if looks_like_source_code(object_name)
+            else _resolve_top(cursor, object_name, claim["object_kind"], embedding)
+        )
         if _object_should_be_literal(claim, top):
             object_literal = object_name
             acc["literal_objects_fell_back"] += 1
