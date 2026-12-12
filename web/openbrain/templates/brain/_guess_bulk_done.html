@@ -1,0 +1,6 @@
+{# ABOUTME: htmx response to a bulk guess submit (#143 S3): the refreshed checklist with its summary, #}
+{# ABOUTME: plus the out-of-band navbar badge, tab counts and the Inbox-zero flash when the queue empties. #}
+{% include "brain/_guess_checklist.html" %}
+{% include "brain/_review_badge.html" with oob=True %}
+{% for s in surfaces %}{% include "brain/_review_tab_count.html" with s=s oob=True %}{% endfor %}
+{% if inbox_zero %}{% include "brain/_review_flash.html" with oob=True %}{% endif %}

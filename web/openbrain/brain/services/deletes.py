@@ -136,6 +136,7 @@ def _apply_soft_delete(
     *,
     already_deleted: bool,
     reason: str,
+    created_by: str | None = None,
 ) -> tuple[datetime, list[str]]:
     cursor.execute(_SOFT_DELETE_SQL, [experience_id])
     deleted_at = cursor.fetchone()[0]
@@ -144,7 +145,7 @@ def _apply_soft_delete(
     if not already_deleted:
         cursor.execute(_ORPHANED_CLAIMS_SQL, {"id": experience_id})
         retracted_claim_ids = [r["claim_id"] for r in dictfetchall(cursor)]
-        created_by = f"ui-session:{viewer}"
+        created_by = created_by or f"ui-session:{viewer}"
         for claim_id in retracted_claim_ids:
             cursor.execute(_RETRACT_CLAIM_SQL, [claim_id])
             record_correction(
@@ -168,12 +169,19 @@ def _apply_soft_delete(
     return deleted_at, retracted_claim_ids
 
 
-def soft_delete_experience(viewer: str, experience_id: str) -> dict:
+def soft_delete_experience(
+    viewer: str | None,
+    experience_id: str,
+    *,
+    reason: str = "soft-delete via UI",
+    created_by: str | None = None,
+) -> dict:
     """Soft-delete an experience (owner only) and auto-retract sole-source claims.
 
     Raises ExperienceNotFound when missing or not viewer-readable, NotOwner when
     readable but not owned. Idempotent: a second call sets already_deleted and
-    retracts nothing.
+    retracts nothing. reason / created_by label the audit rows (default: the UI
+    delete by ui-session:<viewer>); resolve_correction passes its own.
     """
     with transaction.atomic(), brain_cursor() as cursor:
         cursor.execute(_SELECT_SQL, [experience_id])
@@ -192,7 +200,8 @@ def soft_delete_experience(viewer: str, experience_id: str) -> dict:
             viewer,
             experience_id,
             already_deleted=already_deleted,
-            reason="soft-delete via UI",
+            reason=reason,
+            created_by=created_by,
         )
 
     return {

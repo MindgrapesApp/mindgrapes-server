@@ -17,3 +17,34 @@ class NotOwner(Exception):
 
 class Superseded(Exception):
     """The experience was superseded by a newer version; it cannot be retracted."""
+
+
+class ReviewActionRefused(ValueError):
+    """A review decision could not be applied; the item stays pending.
+
+    Distinct from a plain ValueError ('already <status>'), which the review UI
+    reads as "someone already handled this". A ValueError subclass so the MCP
+    error text and existing callers are unchanged.
+
+    code is an optional stable key set where the refusal is raised (for example
+    unknown_action, entity_merged, note_not_found) and fields carry its values,
+    so the review UI picks its sentence from them, never from the message text.
+    """
+
+    def __init__(self, message: str = "", *, code: str | None = None, **fields):
+        super().__init__(message)
+        self.code = code
+        self.fields = fields
+
+
+class EntityMerged(ValueError):
+    """The entity a write names was merged into another (merged_into is set).
+
+    A ValueError subclass carrying the same message as before, so MCP callers
+    see no change; reviews map it to the entity_merged refusal code.
+    """
+
+    def __init__(self, message: str, *, entity_id: str, merged_into: str):
+        super().__init__(message)
+        self.entity_id = entity_id
+        self.merged_into = merged_into

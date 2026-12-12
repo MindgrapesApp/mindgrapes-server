@@ -1036,7 +1036,7 @@ def _patch_review(monkeypatch, *, counts, queue=None, deferred=0):
     """Make the /review view + badge context processor render against canned data."""
     queue = queue or {}
 
-    def _review_queue(kind="all"):
+    def _review_queue(kind="all", **_):
         full = {
             "merge_candidates": [],
             "merge_candidates_deferred": deferred,
@@ -1161,6 +1161,44 @@ def test_review_merge_row_shows_counts_reversibility_and_evidence_toggle(
     assert 'hx-get="/review/merge_candidates/mc-1/evidence"' in body
     assert 'hx-trigger="click once"' in body
     assert 'id="evidence-mc-1"' in body
+
+
+def test_review_merge_row_shows_stakes(client, admin, monkeypatch):
+    client.force_login(admin)
+    row = {**_merge_row(), "stakes_notes": 12, "stakes_claims": 1}
+    _patch_review(
+        monkeypatch,
+        counts=_counts(merge_candidates=1),
+        queue={"merge_candidates": [row]},
+    )
+    body = client.get(REVIEW_URL).content.decode()
+    assert body.count('data-testid="merge-stakes"') == 1
+    assert 'data-notes="12"' in body and 'data-claims="1"' in body
+    # Computed counts with their pluralization.
+    assert "12 notes, 1 claim at stake" in body
+
+
+def test_review_merge_row_without_stakes_omits_marker(client, admin, monkeypatch):
+    client.force_login(admin)
+    _patch_review(
+        monkeypatch,
+        counts=_counts(merge_candidates=1),
+        queue={"merge_candidates": [_merge_row()]},
+    )
+    body = client.get(REVIEW_URL).content.decode()
+    assert 'data-testid="merge-stakes"' not in body
+
+
+def test_review_merge_deferred_note_has_test_id(client, admin, monkeypatch):
+    client.force_login(admin)
+    _patch_review(
+        monkeypatch,
+        counts=_counts(merge_candidates=1),
+        queue={"merge_candidates": [_merge_row()]},
+        deferred=3,
+    )
+    body = client.get(REVIEW_URL).content.decode()
+    assert body.count('data-testid="merge-deferred-note"') == 1
 
 
 # --- /review/merge_candidates/<id>/evidence (#155) ----------------------------
@@ -1334,6 +1372,98 @@ def test_review_action_idempotent_already_handled_not_500(client, admin, monkeyp
     assert "already handled" in resp.content.decode().lower()
 
 
+def _experience_correction_row(rid="pc-9"):
+    return {
+        "id": rid,
+        "target_kind": "experience",
+        "target_id": "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        "suggested_change": {"action": "delete", "note": "duplicate note"},
+        "reason": "superseded by a correction note",
+        "created_at": None,
+        "target_excerpt": "Visited Rome on 2026-03-25",
+    }
+
+
+def test_review_action_refusal_shows_could_not_apply_and_keeps_row(
+    client, admin, monkeypatch
+):
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    client.force_login(admin)
+    rid = "11111111-1111-1111-1111-111111111111"
+    _patch_review(
+        monkeypatch,
+        counts=_counts(proposed_corrections=1),
+        queue={"proposed_corrections": [_experience_correction_row(rid)]},
+    )
+    monkeypatch.setattr(
+        "openbrain.brain.views.attach_correction_targets", lambda rows, viewer: rows
+    )
+
+    def _raise(*a, **k):
+        raise ReviewActionRefused("plan_correction_dispatch: unknown action 'archive'")
+
+    monkeypatch.setattr("openbrain.brain.views.resolve_correction", _raise)
+    resp = client.post(_action_url("proposed_corrections", rid, "apply"))
+    assert resp.status_code == 200
+    body = resp.content.decode()
+    assert 'data-testid="review-action-error"' in body
+    # The refused action is named, but the internal service prefix is not.
+    assert "archive" in body
+    assert "plan_correction_dispatch" not in body
+    assert "already handled" not in body.lower()
+    assert "✓" not in body
+    # The row is still the pending card: its decision buttons are back.
+    assert f'id="review-item-{rid}"' in body
+    assert f"/review/proposed_corrections/{rid}/reject" in body
+
+
+def test_review_action_passes_viewer_to_resolve_correction(client, admin, monkeypatch):
+    client.force_login(admin)
+    monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
+    monkeypatch.setattr("openbrain.brain.views.pending_reviews", lambda: _counts())
+    captured = {}
+
+    def _resolve(pid, decision, **kw):
+        captured.update(kw)
+        return {"id": pid, "decision": decision, "status": "applied"}
+
+    monkeypatch.setattr("openbrain.brain.views.resolve_correction", _resolve)
+    client.post(
+        _action_url(
+            "proposed_corrections", "11111111-1111-1111-1111-111111111111", "apply"
+        )
+    )
+    assert captured["viewer"] == str(admin.pk)
+
+
+def test_review_experience_correction_card_shows_excerpt_note_and_reason(
+    client, admin, monkeypatch
+):
+    client.force_login(admin)
+    row = _experience_correction_row()
+    _patch_review(
+        monkeypatch,
+        counts=_counts(proposed_corrections=1),
+        queue={"proposed_corrections": [row]},
+    )
+    seen = {}
+
+    def _attach(rows, viewer):
+        seen["viewer"] = viewer
+        return rows
+
+    monkeypatch.setattr("openbrain.brain.views.attach_correction_targets", _attach)
+    body = client.get(REVIEW_URL + "?surface=proposed_corrections").content.decode()
+    assert seen["viewer"] == str(admin.pk)
+    link = f'href="/experience/{row["target_id"]}"'
+    assert link in body
+    assert 'data-testid="correction-target-excerpt"' in body
+    assert row["target_excerpt"] in body
+    assert row["suggested_change"]["note"] in body
+    assert row["reason"] in body
+
+
 def test_review_action_confirm_merge_requires_winner(client, admin, monkeypatch):
     client.force_login(admin)
     monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
@@ -1344,3 +1474,544 @@ def test_review_action_confirm_merge_requires_winner(client, admin, monkeypatch)
         )
     )
     assert resp.status_code == 400
+
+
+# --- #143 S2: card guidance, low-confidence actions, hidden contradictions ----
+
+LOW_CID = "33333333-3333-3333-3333-333333333333"
+
+
+def _low_claim_row(cid=LOW_CID):
+    return {
+        "claim_id": cid,
+        "subject_id": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+        "subject_name": "Ada",
+        "predicate": "other",
+        "predicate_detail": "mentored",
+        "object_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+        "object_name": "Babbage",
+        "object_literal": None,
+        "confidence": 0.31,
+        "support_kind": "inferred",
+        "source_id": "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        "source_excerpt": "Ada mentored Babbage at the lab",
+    }
+
+
+def test_review_contradictions_tab_hidden_when_empty(client, admin, monkeypatch):
+    client.force_login(admin)
+    _patch_review(
+        monkeypatch,
+        counts=_counts(merge_candidates=1),
+        queue={"merge_candidates": [_merge_row()]},
+    )
+    body = client.get(REVIEW_URL).content.decode()
+    assert "surface=contradictions" not in body
+    assert "surface=low_confidence_claims" in body
+
+
+def test_review_contradictions_tab_shown_when_nonempty(client, admin, monkeypatch):
+    client.force_login(admin)
+    _patch_review(
+        monkeypatch,
+        counts=_counts(merge_candidates=1, contradictions=2),
+        queue={"merge_candidates": [_merge_row()]},
+    )
+    assert "surface=contradictions" in client.get(REVIEW_URL).content.decode()
+
+
+def test_review_low_confidence_card_has_statement_excerpt_and_buttons(
+    client, admin, monkeypatch
+):
+    client.force_login(admin)
+    _patch_review(
+        monkeypatch,
+        counts=_counts(low_confidence_claims=1),
+        queue={"low_confidence_claims": [_low_claim_row()]},
+    )
+    seen = {}
+
+    def _details(rows, viewer):
+        seen["viewer"] = viewer
+        return rows
+
+    monkeypatch.setattr("openbrain.brain.views.attach_claim_details", _details)
+    body = client.get(REVIEW_URL + "?surface=low_confidence_claims").content.decode()
+    assert seen["viewer"] == str(admin.pk)
+    assert 'data-testid="claim-statement"' in body
+    assert "mentored" in body and "Babbage" in body
+    assert 'href="/experience/ffffffff-ffff-ffff-ffff-ffffffffffff"' in body
+    assert f"/review/low_confidence_claims/{LOW_CID}/confirm" in body
+    assert f"/review/low_confidence_claims/{LOW_CID}/retract" in body
+    assert 'data-testid="review-if-skipped" data-kind="claim_stays_live"' in body
+
+
+def test_review_disambiguation_card_shows_skip_default(client, admin, monkeypatch):
+    client.force_login(admin)
+    row = {
+        "token": "44444444-4444-4444-4444-444444444444",
+        "question": "Which Karen?",
+        "options": [{"label": "Karen A"}, {"label": "Karen B"}],
+        "created_at": None,
+    }
+    _patch_review(
+        monkeypatch,
+        counts=_counts(disambiguations=1),
+        queue={"disambiguations": [row]},
+    )
+    monkeypatch.setattr(
+        "openbrain.brain.services.reviews._disambiguation_bindings", lambda rows: {}
+    )
+    body = client.get(REVIEW_URL + "?surface=disambiguations").content.decode()
+    assert 'data-testid="review-if-skipped" data-kind="nothing_changes"' in body
+    assert body.count('data-testid="review-effect"') == 2
+
+
+def test_review_merge_and_correction_cards_carry_guidance(client, admin, monkeypatch):
+    client.force_login(admin)
+    _patch_review(
+        monkeypatch,
+        counts=_counts(merge_candidates=1),
+        queue={"merge_candidates": [_merge_row()]},
+    )
+    body = client.get(REVIEW_URL).content.decode()
+    assert 'data-testid="review-if-skipped" data-kind="stay_separate"' in body
+
+    _patch_review(
+        monkeypatch,
+        counts=_counts(proposed_corrections=1),
+        queue={"proposed_corrections": [_correction_row()]},
+    )
+    body = client.get(REVIEW_URL + "?surface=proposed_corrections").content.decode()
+    assert 'data-testid="review-effect" data-kind="rename"' in body
+    assert 'data-testid="review-if-skipped" data-kind="nothing_changes"' in body
+
+
+@pytest.mark.parametrize(
+    "action,target", [("confirm", "confirm_claim"), ("retract", "retract_claim")]
+)
+def test_review_action_routes_low_confidence_claim(
+    client, admin, monkeypatch, action, target
+):
+    client.force_login(admin)
+    monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
+    monkeypatch.setattr("openbrain.brain.views.pending_reviews", lambda: _counts())
+    calls = []
+
+    def _service(claim_id, reason, *, created_by):
+        calls.append((claim_id, created_by, bool(reason.strip())))
+        return {"claim_id": claim_id}
+
+    monkeypatch.setattr(f"openbrain.brain.views.{target}", _service)
+    resp = client.post(_action_url("low_confidence_claims", LOW_CID, action))
+    assert resp.status_code == 200
+    assert calls == [(LOW_CID, f"ui-session:{admin.pk}", True)]
+    assert 'data-testid="review-action-error"' not in resp.content.decode()
+
+
+def test_review_action_refused_claim_gone_shows_banner_without_buttons(
+    client, admin, monkeypatch
+):
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    client.force_login(admin)
+    _patch_review(monkeypatch, counts=_counts())
+    monkeypatch.setattr(
+        "openbrain.brain.views.attach_claim_details", lambda rows, viewer: rows
+    )
+
+    def _raise(*a, **k):
+        raise ReviewActionRefused("this claim was retracted")
+
+    monkeypatch.setattr("openbrain.brain.views.confirm_claim", _raise)
+    resp = client.post(_action_url("low_confidence_claims", LOW_CID, "confirm"))
+    body = resp.content.decode()
+    assert 'data-testid="review-action-error"' in body
+    assert "/review/low_confidence_claims/" not in body
+    assert "already handled" not in body.lower()
+
+
+# --- /review provisional-bind checklist (#143 S3) -----------------------------
+
+BULK_URL = "/review/disambiguations/bulk"
+G1 = "11111111-1111-1111-1111-111111111111"
+G2 = "22222222-2222-2222-2222-222222222222"
+G3 = "33333333-3333-3333-3333-333333333333"
+
+
+def _group(tokens, surface, guessed, flag=None):
+    return {
+        "tokens": tokens,
+        "count": len(tokens),
+        "surface": surface,
+        "guessed_id": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+        "guessed_name": guessed,
+        "entity_kind": "concept",
+        "flag": flag,
+        "marked": flag is not None,
+        "excerpts": [{"id": "ffffffff-ffff-ffff-ffff-ffffffffffff", "excerpt": "src"}],
+        "guidance": None,
+    }
+
+
+def _checklist(groups, total=None):
+    return {
+        "groups": groups,
+        "total_groups": total if total is not None else len(groups),
+        "total_guesses": sum(g["count"] for g in groups),
+        "shown": len(groups),
+        "query": "",
+    }
+
+
+def _patch_checklist(monkeypatch, groups, plain=(), total=None):
+    seen = {}
+
+    def _bind_checklist(rows, viewer, *, query=None, limit=50):
+        seen["viewer"], seen["query"] = viewer, query
+        return list(plain), _checklist(groups, total)
+
+    monkeypatch.setattr("openbrain.brain.views.bind_checklist", _bind_checklist)
+    return seen
+
+
+HARD = {"kind": "numbers", "reason": "numbers differ: 26 vs 27", "hard": True}
+
+
+def test_review_disambiguations_render_binds_as_checklist(client, admin, monkeypatch):
+    client.force_login(admin)
+    _patch_review(monkeypatch, counts=_counts(disambiguations=3))
+    seen = _patch_checklist(
+        monkeypatch,
+        [
+            _group([G1], "iOS 26", "iOS 27", HARD),
+            _group([G2, G3], "POST /capture", "POST /capture endpoint"),
+        ],
+        total=120,
+    )
+    body = client.get(REVIEW_URL + "?surface=disambiguations&q=ios").content.decode()
+    assert seen == {"viewer": str(admin.pk), "query": "ios"}
+    assert body.count('data-testid="guess-row"') == 2
+    assert body.count('data-testid="guess-flag"') == 1
+    assert body.count('data-testid="guess-mark"') == 2
+    assert f'value="{G2},{G3}"' in body
+    assert 'data-testid="guess-count"' in body
+    # Counts are guesses, not rows: the unmarked row holds two.
+    assert 'data-testid="reject-count">1<' in body
+    assert 'data-testid="confirm-count">2<' in body
+    assert 'data-testid="guess-showing"' in body and "120" in body
+    assert 'data-testid="guess-keys-hint"' in body
+    marked = body.split(f'id="review-item-{G1}"')[1].split('id="review-item-')[0]
+    unmarked = body.split(f'id="review-item-{G2}"')[1]
+    assert "checked" in marked.split("guess-mark")[1].split(">")[0]
+    assert "checked" not in unmarked.split("guess-mark")[1].split(">")[0]
+
+
+def test_review_disambiguations_keep_plain_questions_as_cards(
+    client, admin, monkeypatch
+):
+    client.force_login(admin)
+    plain = {
+        "token": "44444444-4444-4444-4444-444444444444",
+        "question": "Which Karen?",
+        "options": [{"label": "Karen A"}, {"label": "Karen B"}],
+        "created_at": None,
+    }
+    _patch_review(monkeypatch, counts=_counts(disambiguations=2))
+    _patch_checklist(monkeypatch, [_group([G1], "iOS 26", "iOS 27", HARD)], [plain])
+    monkeypatch.setattr(
+        "openbrain.brain.services.reviews._disambiguation_bindings", lambda rows: {}
+    )
+    body = client.get(REVIEW_URL + "?surface=disambiguations").content.decode()
+    assert body.count('data-testid="guess-row"') == 1
+    assert f"/review/disambiguations/{plain['token']}/resolve" in body
+
+
+def _patch_bulk(monkeypatch, results=()):
+    calls = []
+
+    def _resolve(confirm, reject, *, reject_groups=None):
+        calls.append((confirm, reject, reject_groups))
+        return list(results)
+
+    monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
+    monkeypatch.setattr("openbrain.brain.views.pending_reviews", lambda: _counts())
+    monkeypatch.setattr("openbrain.brain.views.resolve_provisional_binds", _resolve)
+    monkeypatch.setattr(
+        "openbrain.brain.views.review_queue",
+        lambda kind="all", **_: {"disambiguations": []},
+    )
+    _patch_checklist(monkeypatch, [])
+    return calls
+
+
+def test_bulk_guesses_confirms_shown_minus_rejected(client, admin, monkeypatch):
+    client.force_login(admin)
+    calls = _patch_bulk(
+        monkeypatch,
+        [
+            {"token": G1, "choice": "reject", "outcome": "rejected", "reason": None},
+            {"token": G2, "choice": "confirm", "outcome": "confirmed", "reason": None},
+            {"token": G3, "choice": "confirm", "outcome": "confirmed", "reason": None},
+        ],
+    )
+    resp = client.post(BULK_URL, {"shown": [G1, f"{G2},{G3}"], "reject": [G1]})
+    body = resp.content.decode()
+    assert resp.status_code == 200
+    assert calls == [([G2, G3], [], [[G1]])]
+    assert 'data-confirmed="2"' in body and 'data-rejected="1"' in body
+    assert 'hx-swap-oob="true"' in body
+
+
+def test_bulk_guesses_reports_failures_per_row(client, admin, monkeypatch):
+    client.force_login(admin)
+    _patch_bulk(
+        monkeypatch,
+        [
+            {
+                "token": G1,
+                "choice": "reject",
+                "outcome": "refused",
+                "reason": "split_mention: source_entity_id "
+                f"{G3} is merged into {G2}; unmerge it first",
+                "surface": "prod env",
+            },
+            {
+                "token": G2,
+                "choice": "confirm",
+                "outcome": "already_handled",
+                "reason": None,
+                "surface": "dev env",
+            },
+        ],
+    )
+    body = client.post(BULK_URL, {"shown": [G1, G2], "reject": [G1]}).content.decode()
+    assert 'data-testid="bulk-issue" data-kind="refused"' in body
+    assert 'data-testid="bulk-issue" data-kind="already_handled"' in body
+    assert "prod env" in body and "dev env" in body
+    assert G3 not in body
+    assert "split_mention" not in body and "source_entity_id" not in body
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        {"shown": ["not-a-uuid"]},
+        {"shown": [f"{G1},nope"]},
+        {"shown": [G1], "reject": [G2]},
+        {"reject": [G1]},
+    ],
+)
+def test_bulk_guesses_rejects_malformed_input(client, admin, monkeypatch, data):
+    client.force_login(admin)
+    calls = _patch_bulk(monkeypatch)
+    assert client.post(BULK_URL, data).status_code == 400
+    assert calls == []
+
+
+def test_bulk_guesses_rejects_oversized_batch(client, admin, monkeypatch):
+    import uuid
+
+    client.force_login(admin)
+    calls = _patch_bulk(monkeypatch)
+    tokens = ",".join(str(uuid.uuid4()) for _ in range(1001))
+    assert client.post(BULK_URL, {"shown": [tokens]}).status_code == 400
+    assert calls == []
+
+
+def test_bulk_guesses_is_post_only_and_superuser_only(
+    client, admin, member, monkeypatch
+):
+    calls = _patch_bulk(monkeypatch)
+    client.force_login(admin)
+    assert client.get(BULK_URL).status_code == 405
+    client.force_login(member)
+    assert client.post(BULK_URL, {"shown": [G1]}).status_code == 403
+    assert calls == []
+
+
+def test_review_disambiguations_filter_with_no_match_says_so(
+    client, admin, monkeypatch
+):
+    client.force_login(admin)
+    _patch_review(monkeypatch, counts=_counts(disambiguations=1))
+
+    def _bind_checklist(rows, viewer, *, query=None, limit=50):
+        return [], {**_checklist([]), "query": query}
+
+    monkeypatch.setattr("openbrain.brain.views.bind_checklist", _bind_checklist)
+    body = client.get(REVIEW_URL + "?surface=disambiguations&q=zzz").content.decode()
+    assert 'data-testid="guess-checklist"' in body
+    assert 'data-testid="guess-row"' not in body
+    assert "Nothing pending in this surface" not in body
+
+
+def test_review_checklist_styles_soft_flags_apart_from_hard(client, admin, monkeypatch):
+    client.force_login(admin)
+    part = {"kind": "part", "reason": "one names a part of the other", "hard": False}
+    _patch_review(monkeypatch, counts=_counts(disambiguations=2))
+    _patch_checklist(
+        monkeypatch,
+        [
+            _group([G1], "iOS 26", "iOS 27", HARD),
+            {**_group([G2], "Mailjawn", "Mailjawn server", part), "marked": False},
+        ],
+    )
+    body = client.get(REVIEW_URL + "?surface=disambiguations").content.decode()
+    assert 'data-kind="numbers" data-hard="true"' in body
+    assert 'data-kind="part" data-hard="false"' in body
+    soft_row = body.split(f'id="review-item-{G2}"')[1]
+    assert "checked" not in soft_row.split("guess-mark")[1].split(">")[0]
+    assert 'data-testid="reject-count">1<' in body
+
+
+def test_bulk_guesses_keeps_each_marked_row_as_one_reject_group(
+    client, admin, monkeypatch
+):
+    client.force_login(admin)
+    calls = _patch_bulk(monkeypatch)
+    resp = client.post(
+        BULK_URL, {"shown": [f"{G1},{G2}", G3], "reject": [f"{G1},{G2}", G3]}
+    )
+    assert resp.status_code == 200
+    assert calls == [([], [], [[G1, G2], [G3]])]
+
+
+# --- structured refusal codes (#143 review fixes) ------------------------------
+
+
+def test_review_action_refusal_routes_on_its_code_not_its_text(
+    client, admin, monkeypatch
+):
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    client.force_login(admin)
+    rid = "11111111-1111-1111-1111-111111111111"
+    _patch_review(
+        monkeypatch,
+        counts=_counts(proposed_corrections=1),
+        queue={"proposed_corrections": [_experience_correction_row(rid)]},
+    )
+    monkeypatch.setattr(
+        "openbrain.brain.views.attach_correction_targets", lambda rows, viewer: rows
+    )
+
+    def _raise(*a, **k):
+        raise ReviewActionRefused(
+            "plan_correction_dispatch: no such repair",
+            code="unknown_action",
+            action="archive",
+        )
+
+    monkeypatch.setattr("openbrain.brain.views.resolve_correction", _raise)
+    body = client.post(_action_url("proposed_corrections", rid, "apply")).content
+    body = body.decode()
+    assert 'data-testid="review-action-error"' in body
+    assert "archive" in body
+    assert "no such repair" not in body
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [
+        ("entity_merged", "split_mention: is merged into, but no id"),
+        (None, "split_mention: something we never planned for"),
+        ("error", "something went wrong while applying it"),
+    ],
+)
+def test_bulk_refusals_route_on_code_and_never_show_service_text(
+    client, admin, monkeypatch, code, reason
+):
+    client.force_login(admin)
+    _patch_bulk(
+        monkeypatch,
+        [
+            {
+                "token": G1,
+                "choice": "reject",
+                "outcome": "refused",
+                "reason": reason,
+                "code": code,
+                "surface": "prod env",
+            }
+        ],
+    )
+    body = client.post(BULK_URL, {"shown": [G1], "reject": [G1]}).content.decode()
+    assert f'data-code="{code or ""}"' in body
+    assert "split_mention" not in body
+
+
+# --- checklist guidance, counts, accessibility, tab counts (#143 review fixes) --
+
+
+def _checklist_body(client, admin, monkeypatch):
+    client.force_login(admin)
+    _patch_review(monkeypatch, counts=_counts(disambiguations=3))
+    lines = {"ticked": "ticked line", "unticked": "unticked line"}
+    _patch_checklist(
+        monkeypatch,
+        [
+            {**_group([G1], "iOS 26", "iOS 27", HARD), "checklist_guidance": lines},
+            {
+                **_group([G2, G3], "POST /capture", "POST /capture endpoint"),
+                "checklist_guidance": lines,
+                "options": [{"label": "Same as X", "value": {"action": "confirm"}}],
+            },
+        ],
+    )
+    return client.get(REVIEW_URL + "?surface=disambiguations").content.decode()
+
+
+def test_checklist_rows_explain_ticked_and_unticked_not_buttons(
+    client, admin, monkeypatch
+):
+    body = _checklist_body(client, admin, monkeypatch)
+    row = body.split(f'id="review-item-{G1}"')[1].split('id="review-item-')[0]
+    assert 'data-testid="guess-effect" data-kind="ticked"' in row
+    assert 'data-testid="guess-effect" data-kind="unticked"' in row
+    assert 'data-testid="review-effect"' not in body
+    assert 'data-testid="review-if-skipped"' not in row
+    assert body.count('data-testid="guess-if-left"') == 1
+    assert "Same as X" not in body
+
+
+def test_checklist_flag_describes_its_checkbox_and_count_is_text(
+    client, admin, monkeypatch
+):
+    body = _checklist_body(client, admin, monkeypatch)
+    row = body.split(f'id="review-item-{G1}"')[1].split('id="review-item-')[0]
+    mark = row.split('data-testid="guess-mark"')[1].split(">")[0]
+    assert f'aria-describedby="guess-flag-{G1}"' in mark
+    assert f'id="guess-flag-{G1}"' in row
+    group = body.split(f'id="review-item-{G2}"')[1]
+    count = group.split('data-testid="guess-count"')[0].rsplit("<span", 1)[1]
+    assert "aria-label" not in count
+    assert "2 notes" in group
+    assert 'data-testid="guess-submit-error"' in body
+
+
+def test_review_tabs_carry_count_ids(client, admin, monkeypatch):
+    body = _checklist_body(client, admin, monkeypatch)
+    assert 'id="review-tab-count-disambiguations"' in body
+
+
+def test_review_action_refreshes_tab_counts_out_of_band(client, admin, monkeypatch):
+    client.force_login(admin)
+    _patch_review(monkeypatch, counts=_counts(merge_candidates=4))
+    monkeypatch.setattr(
+        "openbrain.brain.views.resolve_merge_candidate", lambda *a, **k: {}
+    )
+    resp = client.post(_action_url("merge_candidates", G1, "reject"))
+    body = resp.content.decode()
+    assert resp.status_code == 200
+    assert 'id="review-tab-count-merge_candidates" hx-swap-oob="true"' in body
+    tab = body.split('id="review-tab-count-merge_candidates"')[1].split("</span>")[0]
+    assert ">4" in tab
+
+
+def test_bulk_guesses_refresh_tab_counts_out_of_band(client, admin, monkeypatch):
+    client.force_login(admin)
+    _patch_bulk(monkeypatch)
+    body = client.post(BULK_URL, {"shown": [G1]}).content.decode()
+    assert 'id="review-tab-count-disambiguations" hx-swap-oob="true"' in body

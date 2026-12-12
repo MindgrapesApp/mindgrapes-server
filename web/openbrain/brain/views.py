@@ -9,6 +9,7 @@ member (viewer_id) — never the all-seeing null viewer the MCP service allows.
 """
 
 import json
+import re
 import uuid
 
 from django.http import (
@@ -24,7 +25,12 @@ from django.utils import timezone
 from openbrain.brain.auth import brain_login_required, viewer_id
 from openbrain.brain.db import brain_schema_present
 from openbrain.brain.embeddings import EmbeddingError
-from openbrain.brain.exceptions import ExperienceNotFound, NotOwner, Superseded
+from openbrain.brain.exceptions import (
+    ExperienceNotFound,
+    NotOwner,
+    ReviewActionRefused,
+    Superseded,
+)
 from openbrain.brain.services.activity import get_activity
 from openbrain.brain.services.deletes import (
     get_usage,
@@ -33,6 +39,7 @@ from openbrain.brain.services.deletes import (
     soft_delete_experience,
 )
 from openbrain.brain.services.edits import edit_experience
+from openbrain.brain.services.entities import confirm_claim, retract_claim
 from openbrain.brain.services.feed import bucket_by_day, get_recent_feed
 from openbrain.brain.services.mcp_reads import pending_reviews
 from openbrain.brain.services.reads import (
@@ -43,12 +50,18 @@ from openbrain.brain.services.reads import (
     recently_active_entities,
     search_experiences,
 )
+from openbrain.brain.services.review_guidance import CHECKLIST_IF_LEFT
 from openbrain.brain.services.reviews import (
+    attach_claim_details,
+    attach_correction_targets,
     attach_entity_names,
+    attach_review_guidance,
+    bind_checklist,
     merge_candidate_evidence,
     resolve_correction,
     resolve_disambiguation,
     resolve_merge_candidate,
+    resolve_provisional_binds,
     review_queue,
 )
 from openbrain.brain.services.visibility import set_visibility
@@ -156,9 +169,9 @@ def activity_log(request):
 
 
 # Surfaces shown on /review, in tab order, each with a human label. The first
-# three are actionable; low_confidence_claims and contradictions are display-only
-# (#137 decision) — no single clean mutation exists, so they deep-link out and
-# the AI repair tools (retract_claim, edits) handle them.
+# four are actionable (low-confidence claims gained Looks right / Retract in
+# #143); contradictions stays display-only (#137 decision) and deep-links out.
+# Nothing sets claims.superseded_by today, so its tab is hidden while empty.
 _REVIEW_SURFACES = (
     ("merge_candidates", "Merge candidates"),
     ("proposed_corrections", "Proposed corrections"),
@@ -185,7 +198,13 @@ _REVIEW_ACTIONS = {
     ("proposed_corrections", "apply"),
     ("proposed_corrections", "reject"),
     ("disambiguations", "resolve"),
+    ("low_confidence_claims", "confirm"),
+    ("low_confidence_claims", "retract"),
 }
+
+# Tabs left out of /review while their count is zero (#143): nothing writes
+# contradictions, so an always-empty tab is noise. The surface itself stays.
+_HIDDEN_WHEN_EMPTY = {"contradictions"}
 
 
 class _ActionBadRequest(Exception):
@@ -216,18 +235,18 @@ def review_inbox(request):
             "The review queue is available to the operator only."
         )
     counts = pending_reviews()
-    surfaces = [
-        {"key": key, "label": label, "count": counts.get(key, 0)}
-        for key, label in _REVIEW_SURFACES
-    ]
+    surfaces = _tab_surfaces(counts)
     active = request.GET.get("surface")
     if active not in _REVIEW_SURFACE_KEYS:
         active = _first_nonempty_surface(counts)
-    queue = review_queue(active)
-    rows = attach_entity_names(queue[active], active)
-    id_field = _ROW_ID_FIELD[active]
-    for row in rows:
-        row["row_id"] = row.get(id_field)
+    queue = review_queue(active, stakes=True)
+    rows, checklist = queue[active], None
+    if active == "disambiguations":
+        rows, checklist = bind_checklist(
+            rows, viewer_id(request), query=request.GET.get("q")
+        )
+        _count_marks(checklist)
+    rows = _review_rows(request, active, rows)
     return render(
         request,
         "brain/review.html",
@@ -235,11 +254,73 @@ def review_inbox(request):
             "surfaces": surfaces,
             "active": active,
             "rows": rows,
+            "checklist": checklist,
+            "checklist_if_left": CHECKLIST_IF_LEFT,
             "counts": counts,
             "total": counts["total"],
             "deferred": queue.get("merge_candidates_deferred", 0),
         },
     )
+
+
+def _tab_surfaces(counts):
+    """The /review tabs with their counts; also re-rendered out-of-band after actions."""
+    return [
+        {"key": key, "label": label, "count": counts.get(key, 0)}
+        for key, label in _REVIEW_SURFACES
+        if counts.get(key, 0) or key not in _HIDDEN_WHEN_EMPTY
+    ]
+
+
+def _review_rows(request, surface, rows):
+    """Enrich one surface's rows for display and key each by its row id."""
+    rows = attach_entity_names(rows, surface)
+    if surface == "proposed_corrections":
+        rows = attach_correction_targets(rows, viewer_id(request))
+    if surface == "low_confidence_claims":
+        rows = attach_claim_details(rows, viewer_id(request))
+    rows = attach_review_guidance(rows, surface)
+    id_field = _ROW_ID_FIELD[surface]
+    for row in rows:
+        row["row_id"] = row.get(id_field)
+    return rows
+
+
+def _pending_row(request, surface, row_id):
+    """The still-pending row for a refused action, re-rendered with its buttons."""
+    rows = _review_rows(request, surface, review_queue(surface, stakes=True)[surface])
+    return next((row for row in rows if row["row_id"] == row_id), None)
+
+
+_SERVICE_PREFIX = re.compile(r"^[a-z_]+: ")
+
+# Refusal codes (ReviewActionRefused.code) whose service text names internal
+# parameters or ids; each gets a plain sentence instead.
+_REFUSAL_TEXT = {
+    "entity_merged": (
+        "One of these entities was merged into another since, so this can't be "
+        "applied from here. Unmerge it with your AI assistant (unmerge_entity) "
+        "first"
+    ),
+    "invalid_winner": "Pick one of the two entities to keep",
+    "nothing_to_move": (
+        "Nothing to move: the note no longer links to that entity, or never did. "
+        "Reject this correction if it was already handled"
+    ),
+    "no_matching_choice": "That answer is not one of this question's options",
+}
+
+
+def _refusal_message(exc):
+    """A plain reason for the card, chosen by the refusal's code when it has one."""
+    code = getattr(exc, "code", None)
+    if code == "unknown_action":
+        action = exc.fields.get("action")
+        return f"This correction asks for '{action}', which Mind Grapes can't apply"
+    if code in _REFUSAL_TEXT:
+        return _REFUSAL_TEXT[code]
+    text = _SERVICE_PREFIX.sub("", str(exc))
+    return text[:1].upper() + text[1:]
 
 
 def _dispatch_review_action(request, surface, row_id, action, actor):
@@ -254,7 +335,21 @@ def _dispatch_review_action(request, surface, row_id, action, actor):
             )
         return resolve_merge_candidate(row_id, "reject", created_by=actor)
     if surface == "proposed_corrections":
-        return resolve_correction(row_id, action, created_by=actor)
+        return resolve_correction(
+            row_id, action, created_by=actor, viewer=viewer_id(request)
+        )
+    if surface == "low_confidence_claims":
+        if action == "confirm":
+            return confirm_claim(
+                row_id,
+                "confirmed on /review: the owner says it looks right",
+                created_by=actor,
+            )
+        return retract_claim(
+            row_id,
+            "retracted on /review: the owner says it is wrong",
+            created_by=actor,
+        )
     # disambiguations
     choice = request.POST.get("choice")
     if not choice:
@@ -268,7 +363,9 @@ def review_action(request, surface, id, action):
 
     Routes to the matching existing mutation. A row already resolved elsewhere
     raises ValueError from the service; we render an idempotent "already handled"
-    partial (200) rather than a 500. The response carries the resolved row plus an
+    partial (200) rather than a 500. A refusal (ReviewActionRefused: the service
+    could not apply the decision) re-renders the still-pending card with the
+    reason, never a checkmark (#143). The response carries the row plus an
     hx-swap-oob badge (and an Inbox-zero flash when the last item clears).
     """
     if request.method != "POST":
@@ -289,18 +386,172 @@ def review_action(request, surface, id, action):
         item["resolved"] = True
     except _ActionBadRequest as exc:
         return HttpResponseBadRequest(str(exc))
+    except ReviewActionRefused as exc:
+        item = _pending_row(request, surface, row_id) or {"row_missing": True}
+        item["action_error"] = _refusal_message(exc)
     except ValueError:
         item = {"already_handled": True}
     item["row_id"] = row_id
-    total = pending_reviews()["total"]
+    counts = pending_reviews()
     return render(
         request,
         "brain/_review_action.html",
         {
             "surface": surface,
             "item": item,
-            "review_pending_total": total,
-            "inbox_zero": total == 0,
+            "surfaces": _tab_surfaces(counts),
+            "review_pending_total": counts["total"],
+            "inbox_zero": counts["total"] == 0,
+        },
+    )
+
+
+MAX_BULK_GUESSES = 1000
+
+
+def _count_marks(checklist):
+    """Guesses in rows pre-marked wrong and the rest: the submit button's counts."""
+    groups = checklist["groups"]
+    checklist["marked"] = sum(g["count"] for g in groups if g.get("marked"))
+    checklist["others"] = sum(g["count"] for g in groups if not g.get("marked"))
+    return checklist
+
+
+def _token_list(values):
+    """Deduped tokens from comma-joined values; None when any is not a UUID."""
+    out, seen = [], set()
+    for value in values:
+        for raw in value.split(","):
+            try:
+                token = str(uuid.UUID(raw.strip()))
+            except ValueError:
+                return None
+            if token not in seen:
+                seen.add(token)
+                out.append(token)
+    return out
+
+
+def _bulk_guess_tokens(querydict):
+    """(confirm tokens, reject groups) from a checklist POST; None when malformed.
+
+    Each ``shown`` value is one row's comma-joined tokens and each ``reject``
+    value a marked row's, kept as a group so its rejects share one new
+    entity. Only listed tokens are ever acted on: confirm is the shown tokens
+    not marked, and a marked token must also be shown.
+    """
+    shown = _token_list(querydict.getlist("shown"))
+    reject = _token_list(querydict.getlist("reject"))
+    if shown is None or reject is None or not 1 <= len(shown) <= MAX_BULK_GUESSES:
+        return None
+    rejected = set(reject)
+    if not rejected <= set(shown):
+        return None
+    groups, seen = [], set()
+    for value in querydict.getlist("reject"):
+        group = [t for t in _token_list([value]) if t not in seen]
+        seen.update(group)
+        if group:
+            groups.append(group)
+    return [t for t in shown if t not in rejected], groups
+
+
+# Bulk guess refusals by code. Anything else gets the generic sentence, so a
+# service message (parameter names, ids) never reaches the page.
+_GUESS_REFUSAL_TEXT = {
+    "entity_merged": (
+        "The entity it would move to was merged into another while you were "
+        "reviewing. Submit again to retry"
+    ),
+    "not_a_guess": "This is not a guessed link",
+}
+
+
+def _guess_refusal(code):
+    """A plain sentence for a refused guess, chosen by its refusal code."""
+    return _GUESS_REFUSAL_TEXT.get(code, "Mind Grapes could not apply this guess")
+
+
+def _bulk_report(querydict, results):
+    """Summary counts plus one issue per submitted row that did not fully apply."""
+    by_token = {r["token"]: r for r in results}
+    counts = {"confirmed": 0, "rejected": 0, "refused": 0, "already_handled": 0}
+    for result in results:
+        counts[result["outcome"]] += 1
+    issues, refused = [], {}
+    for value in querydict.getlist("shown"):
+        failed = [
+            by_token[t]
+            for t in _token_list([value]) or []
+            if by_token.get(t, {}).get("outcome") in ("refused", "already_handled")
+        ]
+        if not failed:
+            continue
+        hard = [r for r in failed if r["outcome"] == "refused"]
+        code = hard[0].get("code") if hard else None
+        reason = _guess_refusal(code) if hard else None
+        for r in hard:
+            refused[r["token"]] = reason
+        issues.append(
+            {
+                "kind": "refused" if hard else "already_handled",
+                "surface": failed[0].get("surface"),
+                "count": len(failed),
+                "reason": reason,
+                "code": code,
+            }
+        )
+    return counts, issues, refused
+
+
+@brain_login_required
+def review_bulk_guesses(request):
+    """POST-only: confirm or reject the listed provisional binds (#143 S3).
+
+    Superuser-gated and CSRF-checked like review_action. The POST lists every
+    token to act on; each goes through resolve_disambiguation on its own, so a
+    failure is reported on its row and the rest commit. Re-renders the
+    checklist (next page first) with a summary, plus the out-of-band badge.
+    """
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    if not brain_schema_present():
+        return render(request, "brain/_schema_unavailable.html")
+    if not request.user.is_superuser:
+        return HttpResponseForbidden(
+            "The review queue is available to the operator only."
+        )
+    tokens = _bulk_guess_tokens(request.POST)
+    if tokens is None:
+        return HttpResponseBadRequest(
+            f"List 1 to {MAX_BULK_GUESSES} valid guesses; marked ones must be listed."
+        )
+    confirm, reject_groups = tokens
+    results = resolve_provisional_binds(confirm, [], reject_groups=reject_groups)
+    counts, issues, refused = _bulk_report(request.POST, results)
+    query = request.POST.get("q")
+    _, checklist = bind_checklist(
+        review_queue("disambiguations")["disambiguations"],
+        viewer_id(request),
+        query=query,
+    )
+    for group in checklist["groups"]:
+        errors = [refused[t] for t in group["tokens"] if t in refused]
+        if errors:
+            group["error"] = errors[0]
+    _count_marks(checklist)
+    pending = pending_reviews()
+    return render(
+        request,
+        "brain/_guess_bulk_done.html",
+        {
+            "checklist": checklist,
+            "checklist_if_left": CHECKLIST_IF_LEFT,
+            "bulk": {**counts, "failed": counts["refused"] + counts["already_handled"]},
+            "issues": issues,
+            "surfaces": _tab_surfaces(pending),
+            "review_pending_total": pending["total"],
+            "inbox_zero": pending["total"] == 0,
         },
     )
 

@@ -1,19 +1,29 @@
 {% comment %}One review row, keyed by item.row_id so an action can swap it via outerHTML.
    Resolved / already-handled rows render a quiet confirmation; otherwise a
    surface-specific body with right-aligned decision buttons (text labels, never
-   icon-only; destructive actions carry an aria-label naming the target). The two
-   display-only surfaces deep-link out and offer no inline mutation.{% endcomment %}
+   icon-only; destructive actions carry an aria-label naming the target). Each
+   actionable card says what its buttons do and what skipping does
+   (_review_guidance.html, #143). Contradictions are display-only and deep-link
+   out. A refused action (item.action_error) keeps the pending card and its
+   buttons under an error banner, so it can be retried or rejected; if the row
+   is gone (item.row_missing) only the banner renders.{% endcomment %}
 <div class="box" id="review-item-{{ item.row_id }}">
-  {% if item.already_handled %}
+  {% if item.action_error %}
+    <div class="notification is-danger is-light" role="alert" data-testid="review-action-error">
+      Could not apply this. {{ item.action_error }}.{% if item.row_missing %} Nothing changed.{% else %} Nothing changed, and it is still in the queue.{% endif %}
+    </div>
+  {% endif %}
+  {% if item.row_missing %}
+  {% elif item.already_handled %}
     <p class="has-text-grey">✓ Already handled — nothing to do here.</p>
 
   {% elif item.resolved %}
     <p class="has-text-grey">✓ Done.</p>
 
   {% elif surface == "merge_candidates" %}
-    <div class="level is-mobile">
-      <div class="level-left">
-        <div>
+    <div class="level is-mobile is-align-items-flex-start">
+      <div class="level-left is-flex-shrink-1" style="min-width: 0;">
+        <div style="min-width: 0; overflow-wrap: anywhere;">
           <p class="has-text-grey is-size-7">Possible duplicate · similarity {{ item.similarity|floatformat:2 }}</p>
           <p>
             <strong>{{ item.entity_a_name|default:"(unknown)" }}</strong>
@@ -24,10 +34,16 @@
             <span class="has-text-grey is-size-7">({{ item.entity_b_count|default:0 }})</span>
             <span class="has-text-grey is-size-7">{{ item.entity_b_kind }}</span>
           </p>
-          <p class="has-text-grey is-size-7">Merging is reversible — you can split them back later.</p>
+          {% if item.stakes_notes is not None %}
+            <p class="has-text-grey is-size-7" data-testid="merge-stakes"
+               data-notes="{{ item.stakes_notes }}" data-claims="{{ item.stakes_claims }}">
+              {{ item.stakes_notes }} note{{ item.stakes_notes|pluralize }}, {{ item.stakes_claims }} claim{{ item.stakes_claims|pluralize }} at stake
+            </p>
+          {% endif %}
+          {% include "brain/_review_guidance.html" %}
         </div>
       </div>
-      <div class="level-right">
+      <div class="level-right is-flex-shrink-0 ml-3">
         <div class="buttons">
           <button class="button is-link"
                   hx-on:click="document.getElementById('merge-modal-{{ item.row_id }}').classList.add('is-active')"
@@ -60,18 +76,27 @@
     {% include "brain/_merge_modal.html" with item=item %}
 
   {% elif surface == "proposed_corrections" %}
-    <div class="level is-mobile">
-      <div class="level-left">
-        <div>
+    <div class="level is-mobile is-align-items-flex-start">
+      <div class="level-left is-flex-shrink-1" style="min-width: 0;">
+        <div style="min-width: 0; overflow-wrap: anywhere;">
           <p>
             <span class="tag is-light">{{ item.target_kind }}</span>
             <strong>{{ item.suggested_change.action|default:"correction" }}</strong>
           </p>
+          {% if item.target_kind == "experience" %}
+            <blockquote class="my-2" data-testid="correction-target-excerpt">
+              <a href="/experience/{{ item.target_id }}">{{ item.target_excerpt|default:"(note not found)"|truncatechars:280 }}</a>
+              {% if item.target_deleted %}<span class="tag is-warning is-light">already deleted</span>{% endif %}
+            </blockquote>
+          {% endif %}
+          {% if item.suggested_change.note %}<p data-testid="correction-note">{{ item.suggested_change.note }}</p>{% endif %}
+          {% if item.suggested_change.fix %}<p data-testid="correction-fix">{{ item.suggested_change.fix }}</p>{% endif %}
           {% if item.reason %}<p class="has-text-grey is-size-7">{{ item.reason }}</p>{% endif %}
-          <p class="has-text-grey is-size-7">target {{ item.target_id }}</p>
+          {% if item.target_kind != "experience" %}<p class="has-text-grey is-size-7">target {{ item.target_id }}</p>{% endif %}
+          {% include "brain/_review_guidance.html" %}
         </div>
       </div>
-      <div class="level-right">
+      <div class="level-right is-flex-shrink-0 ml-3">
         <div class="buttons">
           <button class="button is-success"
                   hx-post="/review/proposed_corrections/{{ item.row_id }}/apply"
@@ -90,10 +115,11 @@
     </div>
 
   {% elif surface == "disambiguations" %}
-    <p class="mb-2">{{ item.question }}</p>
+    <p>{{ item.question }}</p>
+    <div class="mb-2">{% include "brain/_review_guidance.html" %}</div>
     <div class="buttons">
       {% for opt in item.options %}
-        <button class="button is-success is-light"
+        <button class="button is-success is-light" style="white-space: normal; height: auto; max-width: 100%;"
                 hx-post="/review/disambiguations/{{ item.row_id }}/resolve"
                 hx-vals='{"choice": "{{ opt.label|escapejs }}"}'
                 hx-target="#review-item-{{ item.row_id }}" hx-swap="outerHTML"
@@ -104,14 +130,40 @@
     </div>
 
   {% elif surface == "low_confidence_claims" %}
-    <p>
-      <a href="/entity/{{ item.subject_id }}">{{ item.subject_name|default:"(entity)" }}</a>:
-      {{ item.predicate }}
-    </p>
-    <p class="has-text-grey is-size-7">
-      Inferred · confidence {{ item.confidence|floatformat:2 }}.
-      Resolve with your AI assistant (retract or correct the claim).
-    </p>
+    <div class="level is-mobile is-align-items-flex-start">
+      <div class="level-left is-flex-shrink-1" style="min-width: 0;">
+        <div style="min-width: 0; overflow-wrap: anywhere;">
+          <p data-testid="claim-statement">
+            <a href="/entity/{{ item.subject_id }}">{{ item.subject_name|default:"(entity)" }}</a>
+            <span class="has-text-weight-semibold">{% if item.predicate == "other" and item.predicate_detail %}{{ item.predicate_detail }}{% else %}{{ item.predicate }}{% endif %}</span>
+            {% if item.object_id %}<a href="/entity/{{ item.object_id }}">{{ item.object_name }}</a>{% elif item.object_literal %}<span>{{ item.object_literal }}</span>{% endif %}
+          </p>
+          <p class="has-text-grey is-size-7">Inferred · confidence {{ item.confidence|floatformat:2 }}</p>
+          {% if item.source_id %}
+            <blockquote class="my-2" data-testid="claim-source-excerpt">
+              <a href="/experience/{{ item.source_id }}">{{ item.source_excerpt|truncatechars:280 }}</a>
+            </blockquote>
+          {% endif %}
+          {% include "brain/_review_guidance.html" %}
+        </div>
+      </div>
+      <div class="level-right is-flex-shrink-0 ml-3">
+        <div class="buttons">
+          <button class="button is-success is-light"
+                  hx-post="/review/low_confidence_claims/{{ item.row_id }}/confirm"
+                  hx-target="#review-item-{{ item.row_id }}" hx-swap="outerHTML"
+                  aria-label="Looks right: keep this claim about {{ item.subject_name }}">
+            Looks right
+          </button>
+          <button class="button is-danger is-light"
+                  hx-post="/review/low_confidence_claims/{{ item.row_id }}/retract"
+                  hx-target="#review-item-{{ item.row_id }}" hx-swap="outerHTML"
+                  aria-label="Retract this claim about {{ item.subject_name }}">
+            Retract
+          </button>
+        </div>
+      </div>
+    </div>
 
   {% elif surface == "contradictions" %}
     <p>
@@ -122,5 +174,6 @@
     <p class="has-text-grey is-size-7">
       A newer claim supersedes this one. Resolve with your AI assistant.
     </p>
+    {% include "brain/_review_guidance.html" %}
   {% endif %}
 </div>

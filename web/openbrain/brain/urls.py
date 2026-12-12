@@ -22,6 +22,11 @@ urlpatterns = [
         name="brain-merge-evidence",
     ),
     path(
+        "review/disambiguations/bulk",
+        views.review_bulk_guesses,
+        name="brain-review-bulk-guesses",
+    ),
+    path(
         "review/<str:surface>/<uuid:id>/<str:action>",
         views.review_action,
         name="brain-review-action",

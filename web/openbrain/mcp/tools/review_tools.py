@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from openbrain.brain.services import edits, reviews
+from openbrain.brain.services import edits, review_briefs, reviews
 from openbrain.mcp import annotations, descriptions, schemas
 from openbrain.mcp.guards import _guarded, viewer_sub
 from openbrain.mcp.serialization import serialize
@@ -31,8 +31,20 @@ def register_review_tools(mcp) -> None:
             "proposed_corrections",
             "split_candidates",
         ] = "all",
+        limit: Annotated[
+            int | None,
+            Field(
+                ge=1,
+                description="At most this many items per surface, most urgent "
+                "first; totals says how many each surface has. Omit for all.",
+            ),
+        ] = None,
     ) -> dict:
-        return serialize(reviews.review_queue(kind))
+        return serialize(
+            review_briefs.describe_review_queue(
+                reviews.review_queue(kind), viewer_sub(), limit, kind=kind
+            )
+        )
 
     @mcp.tool(
         name="propose_correction",
@@ -80,7 +92,9 @@ def register_review_tools(mcp) -> None:
             Field(description="Why; passed through to the dispatched repair on apply."),
         ] = None,
     ) -> dict:
-        return serialize(reviews.resolve_correction(id, decision, reason=reason))
+        return serialize(
+            reviews.resolve_correction(id, decision, reason=reason, viewer=viewer_sub())
+        )
 
     @mcp.tool(
         name="request_disambiguation",

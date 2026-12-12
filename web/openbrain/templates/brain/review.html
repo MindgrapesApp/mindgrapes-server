@@ -24,7 +24,17 @@
       #review-list .level.is-mobile .level-right { margin-top: 0.75rem; }
       #review-list .buttons { flex-wrap: wrap; }
       #review-list .buttons .button { flex: 1 1 auto; min-height: 44px; }
+      #guess-checklist .guess-row .checkbox input { width: 1.25rem; height: 1.25rem; }
     }
+    /* Provisional-bind checklist (#143 S3): compact rows that wrap, never overflow. */
+    #guess-checklist .guess-row {
+      border-bottom: 1px solid #ededed; padding: 0.4rem 0.25rem;
+      min-width: 0; overflow-wrap: anywhere;
+    }
+    #guess-checklist .guess-row:focus-within { background: #f5f8ff; }
+    #guess-checklist .guess-label { display: inline; }
+    #guess-checklist .guess-label input { margin-right: 0.4rem; vertical-align: middle; }
+    #guess-checklist .guess-flag, #guess-checklist .guess-details { margin-left: 1.6rem; }
   </style>
 {% endblock %}
 {% block content %}
@@ -38,7 +48,7 @@
     <div class="notification is-success is-light" role="status">
       <strong>Inbox zero.</strong> Nothing left to review. 🎉
       {% if deferred %}
-        <br><span class="is-size-7">{{ deferred }} low-impact pair{{ deferred|pluralize }} deferred — they reappear if an entity gains mentions or claims.</span>
+        <br><span class="is-size-7" data-testid="merge-deferred-note">{{ deferred }} low-impact pair{{ deferred|pluralize }} deferred. Each reappears here once its entities gain notes or claims.</span>
       {% endif %}
     </div>
   {% else %}
@@ -48,7 +58,7 @@
           <li{% if s.key == active %} class="is-active"{% endif %}>
             <a href="/review?surface={{ s.key }}"{% if s.key == active %} aria-current="page"{% endif %}>
               {{ s.label }}
-              {% if s.count %}<span class="tag is-rounded ml-2">{{ s.count }}</span>{% endif %}
+              {% include "brain/_review_tab_count.html" with s=s %}
             </a>
           </li>
         {% endfor %}
@@ -56,17 +66,21 @@
     </div>
 
     {% if active == "merge_candidates" and deferred %}
-      <p class="is-size-7 has-text-grey" id="deferred-note">
-        {{ deferred }} low-impact pair{{ deferred|pluralize }} deferred — claim-free
-        concepts with at most one mention reappear here if they gain either.
+      <p class="is-size-7 has-text-grey" id="deferred-note" data-testid="merge-deferred-note">
+        {{ deferred }} low-impact pair{{ deferred|pluralize }} deferred: pairs where one
+        side has no notes and no claims, and claim-free concepts with at most one
+        note each. Each reappears here once it gains notes or claims.
       </p>
     {% endif %}
 
     {# Filled out-of-band when an action empties the whole queue. #}
     <div id="review-flash"></div>
 
+    {% if checklist.groups or checklist.query %}{% include "brain/_guess_checklist.html" %}{% endif %}
+
     <div id="review-list">
-      {% if not rows %}
+      {% if checklist.groups and not rows or checklist.query and not rows %}
+      {% elif not rows %}
         <div class="content has-text-grey">
           <p>Nothing pending in this surface. ✓</p>
         </div>
@@ -80,4 +94,97 @@
 {% endblock %}
 {% block extra_body %}
   <script src="{% static 'vendor/htmx.min.js' %}"></script>
+  <script>
+    // Guess checklist (#143 S3): live guess counts on the submit button, the one
+    // confirm question (built only here), j/k move, x marks, Enter submits, focus
+    // on the summary after a submit, and a visible error when a submit fails.
+    (function () {
+      const LIST = "#guess-checklist";
+      const ROW = "[data-testid=guess-row]";
+      const MARK = "input[name=reject]";
+      const form = () => document.querySelector("[data-guess-form]");
+      const guesses = (n) => (n === 1 ? "guess" : "guesses");
+      function counts(f) {
+        let marked = 0, others = 0;
+        f.querySelectorAll(ROW).forEach((row) => {
+          const n = Number(row.dataset.count) || 0;
+          if (row.querySelector(MARK).checked) marked += n; else others += n;
+        });
+        return { marked, others };
+      }
+      function question(c) {
+        return `Reject ${c.marked} ${guesses(c.marked)}, confirm ${c.others}?`;
+      }
+      function recount() {
+        const f = form();
+        if (!f) return;
+        const c = counts(f);
+        f.querySelector("[data-testid=reject-count]").textContent = c.marked;
+        f.querySelector("[data-testid=reject-noun]").textContent = guesses(c.marked);
+        f.querySelector("[data-testid=confirm-count]").textContent = c.others;
+      }
+      function showError(text) {
+        const slot = document.querySelector("[data-testid=guess-submit-error]");
+        if (!slot) return;
+        slot.textContent = text;
+        slot.classList.remove("is-hidden");
+        slot.focus();
+      }
+      document.addEventListener("change", (e) => {
+        if (e.target.matches(MARK)) recount();
+      });
+      document.addEventListener("htmx:confirm", (e) => {
+        const f = form();
+        if (!f || e.detail.elt !== f) return;
+        e.preventDefault();
+        if (window.confirm(question(counts(f)))) e.detail.issueRequest(true);
+      });
+      document.addEventListener("htmx:afterSettle", () => {
+        recount();
+        // A summary only exists right after a bulk submit; focus each one once.
+        const summary = document.querySelector("[data-testid=bulk-summary]");
+        if (summary && !summary.dataset.focused) {
+          summary.dataset.focused = "1";
+          summary.focus();
+        }
+      });
+      document.addEventListener("htmx:responseError", (e) => {
+        if (e.detail.elt !== form()) return;
+        const xhr = e.detail.xhr;
+        // Only the bulk view's own 400 is plain text written for people. Any other
+        // failure can arrive after some guesses already committed (each commits alone).
+        const text = xhr.status === 400 && xhr.responseText
+          ? xhr.responseText.slice(0, 300)
+          : "Mind Grapes hit an error partway. Some guesses may have been applied; reload to see what is left.";
+        showError(text);
+      });
+      document.addEventListener("htmx:sendError", (e) => {
+        if (e.detail.elt !== form()) return;
+        showError("Lost the connection to Mind Grapes. Some guesses may have been applied; reload to see what is left.");
+      });
+      document.addEventListener("keydown", (e) => {
+        const f = form();
+        if (!f || e.ctrlKey || e.metaKey || e.altKey) return;
+        const t = e.target;
+        if (!t.closest || !t.closest(LIST)) return;
+        if (t.matches("input:not([type=checkbox]), textarea, select, [contenteditable]")) return;
+        const rows = Array.from(f.querySelectorAll(ROW));
+        if (!rows.length) return;
+        const current = t.closest(ROW);
+        const i = current ? rows.indexOf(current) : -1;
+        if (e.key === "j" || e.key === "k") {
+          e.preventDefault();
+          const next = e.key === "j" ? Math.min(i + 1, rows.length - 1) : Math.max(i - 1, 0);
+          rows[next].querySelector(MARK).focus();
+          rows[next].scrollIntoView({ block: "nearest" });
+        } else if (e.key === "x" && current) {
+          e.preventDefault();
+          current.querySelector(MARK).click();
+        } else if (e.key === "Enter" && t.matches(MARK)) {
+          e.preventDefault();
+          f.requestSubmit();
+        }
+      });
+    })();
+  </script>
 {% endblock %}
