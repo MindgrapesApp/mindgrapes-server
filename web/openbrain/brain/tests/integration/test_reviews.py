@@ -340,6 +340,82 @@ def test_husk_rule_follows_a_merged_side_to_its_survivor():
     assert pair in _merge_ids()
 
 
+# --- pairs already decided under another row (#153) --------------------------
+
+
+def test_pair_kept_apart_under_another_row_is_hidden_after_a_merge():
+    # (a, b1) pending, (a, b2) kept apart; b1 merges into b2, so (a, b1) now
+    # asks the question the owner already answered.
+    a = _mentioned(_seed_entity())
+    b1 = _mentioned(_seed_entity())
+    b2 = _mentioned(_seed_entity())
+    stale = _seed_merge_candidate(a, b1)
+    resolve_merge_candidate(_seed_merge_candidate(a, b2), "reject")
+    assert stale in _merge_ids()
+    before_q = review_queue("merge_candidates")
+    before_count = pending_reviews()["merge_candidates"]
+
+    _merge_into(b1, b2)
+
+    q = review_queue("merge_candidates")
+    assert stale not in {r["id"] for r in q["merge_candidates"]}
+    assert q["merge_candidates_deferred"] == before_q["merge_candidates_deferred"]
+    assert pending_reviews()["merge_candidates"] == before_count - 1
+
+
+def test_pair_kept_apart_is_hidden_when_the_decided_row_names_a_merged_entity():
+    # The verdict was recorded against b1, which later merged into b2; the
+    # pending row names b2 directly.
+    a = _mentioned(_seed_entity())
+    b1 = _mentioned(_seed_entity())
+    b2 = _mentioned(_seed_entity())
+    resolve_merge_candidate(_seed_merge_candidate(a, b1), "reject")
+    _merge_into(b1, b2)
+    stale = _seed_merge_candidate(a, b2)
+    assert stale not in _merge_ids()
+
+
+def test_pair_whose_sides_are_now_one_entity_is_hidden():
+    a = _mentioned(_seed_entity())
+    b = _mentioned(_seed_entity())
+    pair = _seed_merge_candidate(a, b)
+    before_count = pending_reviews()["merge_candidates"]
+    _merge_into(b, a)
+    assert pair not in _merge_ids()
+    assert pending_reviews()["merge_candidates"] == before_count - 1
+
+
+def test_confirming_a_row_already_decided_elsewhere_is_refused():
+    # A stale page or an agent holding an old queue still has the hidden row's
+    # id; confirming it must not merge a pair the owner kept apart. The verdict
+    # sits on b1, since merged into b2, so both sides of the stale row are live
+    # and merge_entities alone would not refuse.
+    a = _mentioned(_seed_entity())
+    b1 = _mentioned(_seed_entity())
+    b2 = _mentioned(_seed_entity())
+    resolve_merge_candidate(_seed_merge_candidate(a, b1), "reject")
+    _merge_into(b1, b2)
+    stale = _seed_merge_candidate(a, b2)
+
+    with pytest.raises(ValueError, match="already decided"):
+        resolve_merge_candidate(stale, "confirm", winner_id=a)
+
+    assert _scalar("select merged_into from brain.entities where id = %s", [a]) is None
+    assert (
+        _scalar("select status from brain.merge_candidates where id = %s", [stale])
+        == "pending"
+    )
+
+
+def test_kept_apart_verdict_does_not_hide_pairs_with_other_entities():
+    a = _mentioned(_seed_entity())
+    b = _mentioned(_seed_entity())
+    c = _mentioned(_seed_entity())
+    resolve_merge_candidate(_seed_merge_candidate(a, b), "reject")
+    other = _seed_merge_candidate(a, c)
+    assert other in _merge_ids()
+
+
 def test_attach_entity_names_adds_stakes_for_merge_cards():
     a = _mentioned(_seed_entity(), 2)
     b = _mentioned(_seed_entity())

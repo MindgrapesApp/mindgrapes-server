@@ -190,6 +190,29 @@ LIVE_SOURCE_GUESS_SQL = """
 # expects the mc/ea/eb aliases; shared with mcp_reads._PENDING_REVIEWS_SQL.
 DEFERRED_MERGE_SQL = f"({LOW_IMPACT_MERGE_SQL}) or ({HUSK_MERGE_SQL})"
 
+# Already-decided gate (#153): a merge closes only its own row, so another
+# pending row can come to name, through merged_into, two entities that are now
+# one, or a pair the owner kept apart under a different row. Those questions
+# are answered; unlike DEFERRED_MERGE_SQL they never resurface and are not
+# counted as deferred. Only 'kept_separate' counts: 'skipped' is a deferral
+# the owner may revisit (dedup_entities #95), so it hides nothing here.
+# Fragment expects the mc/ea/eb aliases; shared with
+# mcp_reads._PENDING_REVIEWS_SQL.
+_LIVE_A = "coalesce(ea.merged_into, ea.id)"
+_LIVE_B = "coalesce(eb.merged_into, eb.id)"
+DECIDED_MERGE_SQL = f"""
+    {_LIVE_A} = {_LIVE_B}
+    or exists (
+        select 1 from brain.merge_candidates kc
+          join brain.entities ka on ka.id = kc.entity_a
+          join brain.entities kb on kb.id = kc.entity_b
+         where kc.status = 'kept_separate'
+           and least(coalesce(ka.merged_into, ka.id), coalesce(kb.merged_into, kb.id))
+               = least({_LIVE_A}, {_LIVE_B})
+           and greatest(coalesce(ka.merged_into, ka.id), coalesce(kb.merged_into, kb.id))
+               = greatest({_LIVE_A}, {_LIVE_B}))
+"""
+
 # What a merge decision puts at stake: distinct notes mentioning either side and
 # distinct live claims touching either side, each over the live entity and the
 # entities merged into it. Expects the mc/ea/eb aliases.
@@ -225,6 +248,7 @@ def _load_merge_candidates(cursor) -> tuple[list[dict], int]:
             join brain.entities ea on ea.id = mc.entity_a
             join brain.entities eb on eb.id = mc.entity_b
            where mc.status = 'pending'
+             and not ({DECIDED_MERGE_SQL})
         ) p
          order by p.stakes_notes + p.stakes_claims desc, p.similarity desc,
                   p.created_at
@@ -1236,9 +1260,13 @@ def resolve_merge_candidate(
 
     with brain_cursor() as cursor:
         cursor.execute(
-            """
-            select entity_a::text as entity_a, entity_b::text as entity_b, status
-              from brain.merge_candidates where id = %s::uuid
+            f"""
+            select mc.entity_a::text as entity_a, mc.entity_b::text as entity_b,
+                   mc.status, ({DECIDED_MERGE_SQL}) as decided
+              from brain.merge_candidates mc
+              join brain.entities ea on ea.id = mc.entity_a
+              join brain.entities eb on eb.id = mc.entity_b
+             where mc.id = %s::uuid
             """,
             [candidate_id],
         )
@@ -1250,6 +1278,13 @@ def resolve_merge_candidate(
         raise ValueError(
             f"resolve_merge_candidate: candidate {candidate_id} is already "
             f"{candidate['status']}"
+        )
+    # Hidden from the queue (#153), but a stale page or agent may still hold the
+    # id. A plain ValueError renders as "already handled" on /review.
+    if candidate["decided"]:
+        raise ValueError(
+            f"resolve_merge_candidate: candidate {candidate_id} is already decided "
+            "under another row"
         )
 
     if decision == "reject":
