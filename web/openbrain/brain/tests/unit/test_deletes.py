@@ -29,11 +29,19 @@ def _patch(monkeypatch, cursor):
 def test_soft_delete_owner_retracts_sole_source_claim(monkeypatch):
     cursor = StubCursor(
         [
+            ([], []),  # retract advisory lock (#118)
             (["owner", "visibility", "deleted_at"], [("alice", "private", None)]),
-            (["deleted_at"], [(_DT,)]),  # soft-delete returning deleted_at
-            (["claim_id"], [("claimA",)]),  # orphaned (sole-source) claims
+            (
+                ["claim_id", "subject", "predicate", "object", "retract"],
+                [("claimA", "Acme", "discussed", "x", True)],
+            ),  # cascade claims: claimA has no other live source
+            (["entity_id", "name", "kind", "orphaned"], []),  # cascade entities
+            (["token", "question"], []),  # cascade guesses
+            ([], []),  # lock claimA
             ([], []),  # retract claimA
             ([], []),  # correction: claim
+            (["deleted_at"], [(_DT,)]),  # soft-delete returning deleted_at
+            (["token"], []),  # cancel the note's pending guesses
             ([], []),  # correction: experience
         ]
     )
@@ -45,11 +53,11 @@ def test_soft_delete_owner_retracts_sole_source_claim(monkeypatch):
     assert result["retracted_claim_ids"] == ["claimA"]
     assert result["already_deleted"] is False
     # One claim correction then one experience correction.
-    claim_corr_sql, claim_corr_params = cursor.calls[4]
+    claim_corr_sql, claim_corr_params = cursor.calls[7]
     assert "correction_events" in claim_corr_sql
     assert claim_corr_params[0] == "claim"
     assert json.loads(claim_corr_params[3]) == {"polarity": "retracted"}
-    exp_corr_sql, exp_corr_params = cursor.calls[5]
+    exp_corr_sql, exp_corr_params = cursor.calls[10]
     assert exp_corr_params[0] == "experience"
     assert json.loads(exp_corr_params[2]) == {"deleted_at": None}
     assert exp_corr_params[5] == "ui-session:alice"
@@ -58,8 +66,8 @@ def test_soft_delete_owner_retracts_sole_source_claim(monkeypatch):
 def test_soft_delete_is_idempotent_no_op_when_already_deleted(monkeypatch):
     cursor = StubCursor(
         [
+            ([], []),  # retract advisory lock (#118)
             (["owner", "visibility", "deleted_at"], [("alice", "private", _DT)]),
-            (["deleted_at"], [(_DT,)]),  # coalesce keeps the original timestamp
         ]
     )
     _patch(monkeypatch, cursor)
@@ -67,25 +75,33 @@ def test_soft_delete_is_idempotent_no_op_when_already_deleted(monkeypatch):
     result = soft_delete_experience("alice", ID)
 
     assert result["already_deleted"] is True
+    assert result["deleted_at"] == _DT  # the original timestamp is kept
     assert result["retracted_claim_ids"] == []
-    # No orphan scan, no corrections: only SELECT + UPDATE ran.
+    # No cascade scan, no update, no corrections: only the lock and SELECT ran.
     assert len(cursor.calls) == 2
 
 
 def test_soft_delete_non_owner_but_readable_raises_not_owner(monkeypatch):
     cursor = StubCursor(
-        [(["owner", "visibility", "deleted_at"], [("bob", "shared", None)])]
+        [
+            ([], []),  # retract advisory lock (#118)
+            (["owner", "visibility", "deleted_at"], [("bob", "shared", None)]),
+        ]
     )
     _patch(monkeypatch, cursor)
 
     with pytest.raises(NotOwner):
         soft_delete_experience("alice", ID)
-    assert len(cursor.calls) == 1
+    # Nothing ran after the ownership SELECT.
+    assert len(cursor.calls) == 2
 
 
 def test_soft_delete_private_not_mine_raises_not_found(monkeypatch):
     cursor = StubCursor(
-        [(["owner", "visibility", "deleted_at"], [("bob", "private", None)])]
+        [
+            ([], []),  # retract advisory lock (#118)
+            (["owner", "visibility", "deleted_at"], [("bob", "private", None)]),
+        ]
     )
     _patch(monkeypatch, cursor)
 
@@ -94,7 +110,7 @@ def test_soft_delete_private_not_mine_raises_not_found(monkeypatch):
 
 
 def test_soft_delete_missing_raises_not_found(monkeypatch):
-    cursor = StubCursor([(["owner", "visibility", "deleted_at"], [])])
+    cursor = StubCursor([([], []), (["owner", "visibility", "deleted_at"], [])])
     _patch(monkeypatch, cursor)
 
     with pytest.raises(ExperienceNotFound):

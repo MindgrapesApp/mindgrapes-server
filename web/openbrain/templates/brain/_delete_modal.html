@@ -20,8 +20,12 @@
         {% if usage.mentioned_entity_names %}
           <p class="has-text-grey">{{ usage.mentioned_entity_names|join:", " }}</p>
         {% endif %}
-        <p class="mt-3">Claims whose only live source is this experience will be
-          retracted. It stays reachable afterwards with a retracted banner.</p>
+        {% if cascade %}
+          {% include "brain/_retract_cascade.html" %}
+        {% else %}
+          <p class="mt-3">Claims whose only live source is this experience will be
+            retracted. It stays reachable afterwards with a retracted banner.</p>
+        {% endif %}
       {% else %}
         <p>This experience will be retracted. It stays reachable afterwards with
           a retracted banner.</p>

@@ -818,8 +818,21 @@ def experience_delete(request, id):
     return render(
         request,
         "brain/_delete_modal.html",
-        {"experience": experience, "usage": get_usage(viewer, experience_id)},
+        {
+            "experience": experience,
+            "usage": get_usage(viewer, experience_id),
+            "cascade": _retract_cascade(viewer, experience_id),
+        },
     )
+
+
+def _retract_cascade(viewer, experience_id):
+    """The cascade a retract of this note would run (#147), or None when it can't
+    be previewed (a superseded note): the modal then falls back to its counts."""
+    try:
+        return retract_preview(viewer, [experience_id])["cascade"]
+    except (ExperienceNotFound, NotOwner, Superseded):
+        return None
 
 
 MAX_RETRACT_BATCH = 50

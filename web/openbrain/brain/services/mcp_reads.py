@@ -11,7 +11,7 @@ from openbrain.brain.db import (
 )
 from openbrain.brain.embeddings import embed_query
 from openbrain.brain.services.reads import get_summary
-from openbrain.brain.services.reviews import DEFERRED_MERGE_SQL
+from openbrain.brain.services.reviews import DEFERRED_MERGE_SQL, LIVE_SOURCE_GUESS_SQL
 
 # ---------------------------------------------------------------------------
 # hybrid_search
@@ -362,8 +362,9 @@ _PENDING_REVIEWS_SQL = f"""
       (select count(*) from brain.claims
         where superseded_by is not null
           and polarity <> 'retracted')::int as contradictions,
-      (select count(*) from brain.disambiguations
-        where status = 'pending')::int as disambiguations,
+      (select count(*) from brain.disambiguations d
+        where status = 'pending'
+          and {LIVE_SOURCE_GUESS_SQL})::int as disambiguations,
       (select count(*) from brain.proposed_corrections
         where status = 'pending')::int as proposed_corrections
 """

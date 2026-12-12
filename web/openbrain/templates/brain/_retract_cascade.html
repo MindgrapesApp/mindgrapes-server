@@ -1,0 +1,40 @@
+{% comment %}ABOUTME: What a retract cascades to (#147), shared by the single and bulk retract modals.
+   ABOUTME: Rendered from retract_preview's cascade, the same SQL the retract itself runs.{% endcomment %}
+<div class="content" data-testid="retract-cascade">
+  <p><strong>Retracted</strong> ({{ cascade.claims_retracted|length }}): claims no other live note supports.</p>
+  {% if cascade.claims_retracted %}
+    <ul data-testid="cascade-claims">
+      {% for c in cascade.claims_retracted|slice:":20" %}
+        <li>{{ c.subject|default:"?" }} <em>{{ c.predicate }}</em> {{ c.object|default:"?" }}</li>
+      {% endfor %}
+      {% if cascade.claims_retracted|length > 20 %}<li class="has-text-grey">and {{ cascade.claims_retracted|length|add:"-20" }} more</li>{% endif %}
+    </ul>
+  {% endif %}
+  <p data-testid="cascade-claims-kept" data-count="{{ cascade.claims_kept }}">
+    <strong>{{ cascade.claims_kept }}</strong> claim{{ cascade.claims_kept|pluralize }}
+    stay, because another live note supports {{ cascade.claims_kept|pluralize:"it,them" }}.</p>
+  {% if cascade.entities_orphaned %}
+    <p><strong>Left with no live mention</strong> ({{ cascade.entities_orphaned|length }}).
+      They stay in the brain; nothing is deleted.</p>
+    <p class="has-text-grey" data-testid="cascade-orphans">
+      {% for e in cascade.entities_orphaned %}{{ e.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+  {% endif %}
+  {% if cascade.entities_kept %}
+    <p data-testid="cascade-entities-kept" data-count="{{ cascade.entities_kept|length }}">
+      {{ cascade.entities_kept|length }} other entit{{ cascade.entities_kept|length|pluralize:"y is,ies are" }}
+      still mentioned by other notes.</p>
+  {% endif %}
+  {% if cascade.guesses %}
+    <p data-testid="cascade-guesses" data-count="{{ cascade.guesses|length }}">
+      <strong>{{ cascade.guesses|length }}</strong> open review question{{ cascade.guesses|length|pluralize }}
+      about {{ cascade.guesses|length|pluralize:"this note,these notes" }} will be closed.</p>
+  {% endif %}
+  {% if cascade.merges %}
+    <p data-testid="cascade-merges" data-count="{{ cascade.merges|length }}">
+      {{ cascade.merges|length }} merge suggestion{{ cascade.merges|length|pluralize }}
+      involve{{ cascade.merges|length|pluralize:"s," }} those entities. A suggestion leaves
+      the queue once one side has no live mention and no live claim.</p>
+  {% endif %}
+  <p class="has-text-grey">The note stays reachable with a retracted banner, and every
+    change is recorded in the activity log.</p>
+</div>

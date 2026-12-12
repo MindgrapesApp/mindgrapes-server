@@ -141,7 +141,8 @@ LOW_IMPACT_MERGE_SQL = """
 """
 
 
-# Husk gate (#143 S4): a side with no mention and no live claim is a husk, so a
+# Husk gate (#143 S4): a side with no live mention (from a note neither retracted
+# nor superseded, #147) and no live claim is a husk, so a
 # merge decision on it changes no retrieval; the pair is deferred like the
 # concept pairs above and resurfaces once the husk gains either. Counted over
 # the side's live entity (merged_into is one level deep, init/23) and the
@@ -165,12 +166,25 @@ def _husk_side(alias: str) -> str:
     where = _side_members(alias)
     return f"""
     (not exists (select 1 from brain.entities x
-                  join brain.mentions m on m.entity_id = x.id where ({where}))
+                  join brain.mentions m on m.entity_id = x.id
+                  join brain.experiences mx on mx.id = m.experience_id
+                 where ({where})
+                   and mx.deleted_at is null and mx.superseded_by is null)
      and not exists ({_claim_ids(where, "subject_id")})
      and not exists ({_claim_ids(where, "object_entity_id")}))"""
 
 
 HUSK_MERGE_SQL = f"{_husk_side('ea')} or {_husk_side('eb')}"
+
+# Read-time guard (#147): a pending question whose source note was retracted
+# asks about a note the owner threw away. Retract cancels these now; this hides
+# rows left open by retracts made before that. Fragment expects the d alias;
+# shared with mcp_reads._PENDING_REVIEWS_SQL.
+LIVE_SOURCE_GUESS_SQL = """
+    not exists (select 1 from brain.experiences gx
+                 where gx.id::text = d.context->>'experience_id'
+                   and gx.deleted_at is not null)
+"""
 
 # Every pending pair the review list hides and the badge leaves out. Fragment
 # expects the mc/ea/eb aliases; shared with mcp_reads._PENDING_REVIEWS_SQL.
@@ -370,10 +384,11 @@ def _load_contradictions(cursor) -> list[dict]:
 
 def _load_disambiguations(cursor) -> list[dict]:
     cursor.execute(
-        """
+        f"""
         select token::text as token, question, options, created_at
-          from brain.disambiguations
+          from brain.disambiguations d
          where status = 'pending'
+           and {LIVE_SOURCE_GUESS_SQL}
          order by created_at
         """
     )

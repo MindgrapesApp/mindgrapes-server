@@ -16,7 +16,7 @@
         claim{{ preview.claims_to_retract|pluralize }} will be retracted. These memories
         mention <strong data-testid="retract-entities">{{ preview.mentioned_entity_count }}</strong>
         entit{{ preview.mentioned_entity_count|pluralize:"y,ies" }}.</p>
-      <p class="mt-3">Retracted memories stay reachable afterwards with a retracted banner.</p>
+      {% if preview.cascade %}{% include "brain/_retract_cascade.html" with cascade=preview.cascade %}{% endif %}
       {% for id in preview.ids %}<input type="hidden" name="id" value="{{ id }}">{% endfor %}
     </section>
     <footer class="modal-card-foot">
