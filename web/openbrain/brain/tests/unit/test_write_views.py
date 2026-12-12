@@ -162,8 +162,39 @@ def test_delete_get_renders_modal_with_usage(client, member, schema_on, monkeypa
             "mentioned_entity_names": ["Acme", "Fernworks"],
         },
     )
+    monkeypatch.setattr(
+        "openbrain.brain.views.retract_preview", lambda v, ids: _preview(ids)
+    )
     body = client.get(f"/experience/{ID}/delete").content.decode()
     assert "3" in body and "Acme" in body
+    assert 'data-testid="retract-cascade"' in body
+    assert "Zqorphan" in body
+
+
+def test_delete_get_without_cascade_falls_back_to_counts(
+    client, member, schema_on, monkeypatch
+):
+    client.force_login(member)
+    monkeypatch.setattr(
+        "openbrain.brain.views.get_experience_detail",
+        lambda v, i: _detail(is_owner=True),
+    )
+    monkeypatch.setattr(
+        "openbrain.brain.views.get_usage",
+        lambda v, i: {
+            "claim_count": 1,
+            "mentioned_entity_count": 0,
+            "mentioned_entity_names": [],
+        },
+    )
+
+    def _superseded(v, ids):
+        raise Superseded(ids)
+
+    monkeypatch.setattr("openbrain.brain.views.retract_preview", _superseded)
+    resp = client.get(f"/experience/{ID}/delete")
+    assert resp.status_code == 200
+    assert 'data-testid="retract-cascade"' not in resp.content.decode()
 
 
 def test_delete_post_soft_deletes_and_redirects(client, member, schema_on, monkeypatch):
@@ -239,6 +270,23 @@ def _preview(ids):
         "claims_to_retract": 1,
         "mentioned_entity_count": 3,
         "ids": list(ids),
+        "cascade": {
+            "claims_retracted": [
+                {
+                    "claim_id": "c1",
+                    "subject": "Acme",
+                    "predicate": "discussed",
+                    "object": "a fact",
+                }
+            ],
+            "claims_kept": 2,
+            "entities_orphaned": [
+                {"entity_id": "e1", "name": "Zqorphan", "kind": "org"}
+            ],
+            "entities_kept": [{"entity_id": "e2", "name": "Acme", "kind": "org"}],
+            "guesses": [{"token": "t1", "question": "q"}],
+            "merges": [],
+        },
     }
 
 

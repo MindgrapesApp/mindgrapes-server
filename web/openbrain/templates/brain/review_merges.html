@@ -1,0 +1,94 @@
+{# ABOUTME: The /review/merges page: up to 25 merge suggestions with both sides inline, decided in one submit. #}
+{# ABOUTME: Ticked pairs stay apart, the rest merge into the chosen side; per-row failures are listed after a submit. #}
+{% extends "base.html" %}
+{% block title %}Merge suggestions — Mind Grapes{% endblock %}
+{% block main_column %}is-10{% endblock %}
+{% block content %}
+  <p class="is-size-7"><a href="/review">← Review</a></p>
+  <h1 class="title is-4">Merge suggestions</h1>
+  <p class="subtitle is-6 has-text-grey">
+    Each pair might name the same thing. Unticked pairs merge into the side picked
+    on the right; tick a pair to keep the two apart. Every decision is recorded in
+    the activity log.
+  </p>
+
+  {% if result %}
+    <div class="notification {% if result.failures %}is-warning{% else %}is-success{% endif %} is-light" role="status"
+         data-testid="merge-batch-summary" data-merged="{{ result.merged }}"
+         data-kept="{{ result.kept_separate }}" data-failed="{{ result.failures|length }}">
+      Merged {{ result.merged }} pair{{ result.merged|pluralize }}, kept {{ result.kept_separate }} apart{% if result.failures %}, {{ result.failures|length }} could not be done{% endif %}.
+      {% if result.failures %}
+        <ul data-testid="merge-batch-failures">
+          {% for f in result.failures %}<li data-candidate="{{ f.id }}">{{ f.reason }}</li>{% endfor %}
+        </ul>
+      {% endif %}
+    </div>
+  {% endif %}
+
+  <form method="get" action="/review/merges" class="mb-3">
+    <div class="field has-addons">
+      <div class="control"><input class="input is-small" type="search" name="q" value="{{ query }}" placeholder="Filter by name" data-testid="merge-batch-filter"></div>
+      <div class="control"><button class="button is-small" type="submit">Filter</button></div>
+    </div>
+  </form>
+
+  {% if rows %}
+    <form method="post" action="/review/merges" data-merge-form>
+      {% csrf_token %}
+      <input type="hidden" name="q" value="{{ query }}">
+      <p class="is-size-7 has-text-grey mb-2">{{ rows|length }} pair{{ rows|length|pluralize }}, most at stake first.</p>
+      {% for r in rows %}
+        <div class="box p-3 mb-2" data-testid="merge-batch-row" data-candidate="{{ r.id }}">
+          <input type="hidden" name="shown" value="{{ r.id }}">
+          <label class="checkbox has-text-weight-semibold">
+            <input type="checkbox" name="keep" value="{{ r.id }}" data-testid="merge-batch-keep"> Keep apart
+          </label>
+          <div class="columns is-mobile mt-1">
+            {% for side in r.sides %}
+              <div class="column" style="overflow-wrap: anywhere;">
+                <label class="radio">
+                  <input type="radio" name="winner-{{ r.id }}" value="{{ side.id }}" data-testid="merge-batch-winner"
+                         {% if side.id == r.winner_id %}checked{% endif %}>
+                  <strong>{{ side.name|default:"(gone)" }}</strong>
+                </label>
+                <span class="tag is-light is-small">{{ side.kind }}</span>
+                <p class="is-size-7 has-text-grey">{{ side.notes }} note{{ side.notes|pluralize }}, {{ side.claims }} claim{{ side.claims|pluralize }}</p>
+                {% if side.excerpt %}<p class="is-size-7 mt-1" data-testid="merge-batch-excerpt">“{{ side.excerpt }}”</p>{% endif %}
+              </div>
+            {% endfor %}
+          </div>
+        </div>
+      {% endfor %}
+      <button type="submit" class="button is-primary mt-2" data-testid="merge-batch-submit">
+        Merge <span data-testid="merge-batch-merge-count">{{ rows|length }}</span>, keep <span data-testid="merge-batch-keep-count">0</span> apart
+      </button>
+    </form>
+  {% else %}
+    <p class="has-text-grey" data-testid="merge-batch-empty">No merge suggestions{% if query %} match “{{ query }}”{% endif %}.</p>
+  {% endif %}
+{% endblock %}
+{% block extra_body %}
+  <script>
+    // Live counts on the button and one confirm, since merges are applied at once.
+    (function () {
+      const form = document.querySelector("[data-merge-form]");
+      if (!form) return;
+      const counts = () => {
+        const rows = form.querySelectorAll("[data-testid=merge-batch-row]").length;
+        const keep = form.querySelectorAll("input[name=keep]:checked").length;
+        return [rows - keep, keep];
+      };
+      form.addEventListener("change", () => {
+        const [merge, keep] = counts();
+        form.querySelector("[data-testid=merge-batch-merge-count]").textContent = merge;
+        form.querySelector("[data-testid=merge-batch-keep-count]").textContent = keep;
+      });
+      form.addEventListener("submit", (e) => {
+        const [merge, keep] = counts();
+        if (!window.confirm(`Merge ${merge} pair${merge === 1 ? "" : "s"} and keep ${keep} apart?`)) {
+          e.preventDefault();
+        }
+      });
+    })();
+  </script>
+{% endblock %}

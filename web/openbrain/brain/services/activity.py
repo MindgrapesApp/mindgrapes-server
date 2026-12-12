@@ -70,6 +70,8 @@ _CHANGE_TYPES = {
     "unmerge": ("Unmerged", "is-link is-light"),
     "rename": ("Renamed", "is-primary is-light"),
     "split": ("Split", "is-primary is-light"),
+    "forget": ("Forgotten", "is-danger is-light"),
+    "keep_apart": ("Kept apart", "is-link is-light"),
 }
 
 
@@ -101,13 +103,7 @@ def _change_type(target_kind: str, before, after) -> str:
         # Every claim correction is a polarity -> retracted flip.
         return "retract"
     if target_kind == "entity":
-        if "merged_into" in keys:
-            return "unmerge" if (after or {}).get("merged_into") is None else "merge"
-        if "experience_ids" in keys:
-            return "split"
-        if "canonical_name" in keys:
-            return "rename"
-        return "edit"
+        return _entity_change_type(keys, after or {})
     # experience
     if "deleted_at" in keys:
         return "delete"
@@ -115,6 +111,21 @@ def _change_type(target_kind: str, before, after) -> str:
         return "supersede"
     if "visibility" in keys and "content" not in keys and "metadata" not in keys:
         return "visibility"
+    return "edit"
+
+
+def _entity_change_type(keys: set, after: dict) -> str:
+    # forget (#146) snapshots canonical_name in before, so it is tested first.
+    if "forgotten" in keys:
+        return "forget"
+    if "kept_apart_from" in keys:
+        return "keep_apart"
+    if "merged_into" in keys:
+        return "unmerge" if after.get("merged_into") is None else "merge"
+    if "experience_ids" in keys:
+        return "split"
+    if "canonical_name" in keys:
+        return "rename"
     return "edit"
 
 
