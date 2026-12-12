@@ -7,7 +7,10 @@ import pytest
 from django.db import connection
 
 from openbrain.brain.services.forget import code_name_entities, forget_entities
-from openbrain.brain.services.reviews import open_provisional_binding_on_cursor
+from openbrain.brain.services.reviews import (
+    open_provisional_binding_on_cursor,
+    request_disambiguation,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("brain_write_txn")]
 
@@ -216,3 +219,48 @@ def test_forgetting_a_missing_entity_reports_it_and_changes_nothing():
 
     assert result["forgotten"] == 0
     assert result["missing"] == [gone]
+
+
+def test_a_plain_name_merged_into_code_is_split_off_and_kept():
+    tag = _tag()
+    code = _entity(f"zq{tag}_client.py")
+    person = _entity(f"Zq {tag} Client", kind="person", merged_into=code)
+    code_loser = _entity(f"zq{tag}_client", merged_into=code)
+    note = _note()
+    _mention(note, person, f"Zq {tag} Client")
+    kept_claim = _claim(person, note, literal="runs the account")
+
+    listed = _listed([code])[code]
+    result = forget_entities([code], actor="itest")
+
+    assert listed["kept_names"] == [f"Zq {tag} Client"]
+    assert listed["merged"] == 1
+    assert result["entities_deleted"] == 2
+    assert result["entities_unmerged"] == 1
+    assert not _exists("entities", "id", code_loser)
+    assert (
+        _one("select merged_into from brain.entities where id = %s::uuid", [person])
+        is None
+    )
+    assert _exists("mentions", "entity_id", person)
+    assert _exists("claims", "id", kept_claim)
+
+
+def test_a_question_offering_other_choices_stays_pending():
+    tag = _tag()
+    code = _entity(f"zq{tag}_mapper.py")
+    other = _entity(f"Zq {tag} Mapper Team", kind="org")
+    token = request_disambiguation(
+        "Which mapper?",
+        [
+            {"label": "code", "value": {"entity_id": code}},
+            {"label": "team", "value": {"entity_id": other}},
+        ],
+    )["token"]
+
+    forget_entities([code], actor="itest")
+
+    assert (
+        _one("select status from brain.disambiguations where token = %s::uuid", [token])
+        == "pending"
+    )
