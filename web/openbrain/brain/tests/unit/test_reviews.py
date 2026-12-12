@@ -186,6 +186,43 @@ def test_dispatch_passes_string_reason_through():
     assert plan["params"]["reason"] == "because"
 
 
+@pytest.mark.parametrize("action", ["delete", "retract"])
+def test_dispatch_delete_or_retract_on_experience_soft_deletes(action):
+    plan = plan_correction_dispatch(
+        {"action": action, "note": "wrong fact"}, TARGET, target_kind="experience"
+    )
+    assert plan == {
+        "tool": "soft_delete_experience",
+        "params": {"experience_id": TARGET, "reason": None},
+    }
+
+
+def test_dispatch_retract_on_experience_with_claim_id_retracts_that_claim():
+    plan = plan_correction_dispatch(
+        {"action": "retract", "claim_id": "claim-1"}, TARGET, target_kind="experience"
+    )
+    assert plan["tool"] == "retract_claim"
+    assert plan["params"]["claim_id"] == "claim-1"
+
+
+def test_dispatch_retract_on_claim_target_keeps_retract_claim():
+    plan = plan_correction_dispatch({"action": "retract"}, TARGET, target_kind="claim")
+    assert plan["tool"] == "retract_claim"
+    assert plan["params"]["claim_id"] == TARGET
+
+
+@pytest.mark.parametrize("kind", ["claim", "entity", None])
+def test_dispatch_delete_on_non_experience_raises(kind):
+    with pytest.raises(ValueError, match="delete"):
+        plan_correction_dispatch({"action": "delete"}, TARGET, target_kind=kind)
+
+
+def test_refusal_is_a_value_error_so_callers_keep_working():
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    assert issubclass(ReviewActionRefused, ValueError)
+
+
 # --- match_choice -------------------------------------------------------------
 
 OPTIONS = [{"label": "A", "value": 1}, {"label": "B", "value": 2}]

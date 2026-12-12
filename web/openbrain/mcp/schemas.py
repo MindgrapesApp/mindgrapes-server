@@ -413,46 +413,97 @@ class ResolveEntityResult(BaseModel):
     recommendation: Literal["reuse", "disambiguate", "create"]
 
 
-class MergeCandidateItem(BaseModel):
+class ReviewHow(BaseModel):
+    # The existing MCP tool call that performs a review choice, args filled in.
+    tool: str
+    args: dict[str, Any]
+
+
+class ReviewChoice(BaseModel):
+    label: str
+    effect: str
+    # None when only the /review page can do it; note then says so.
+    how: ReviewHow | None = None
+    note: str | None = None
+
+
+class ReviewWarning(BaseModel):
+    # Why a provisional bind looks wrong (#143 S3); hard flags lead the queue.
+    kind: Literal["numbers", "swapped", "part"]
+    reason: str
+    hard: bool
+
+
+class ReviewBrief(BaseModel):
+    # Agent-facing fields on every review_queue item (#143 S5). Optional so the
+    # shipped item shapes stay valid without them.
+    summary: str | None = None
+    if_skipped: str | None = None
+    choices: list[ReviewChoice] = []
+
+
+class MergeCandidateItem(ReviewBrief):
     id: str
     entity_a: str
     entity_b: str
     similarity: float
     created_at: str
+    entity_a_name: str | None = None
+    entity_a_kind: str | None = None
+    entity_a_notes: int | None = None
+    entity_b_name: str | None = None
+    entity_b_kind: str | None = None
+    entity_b_notes: int | None = None
+    stakes_notes: int | None = None
+    stakes_claims: int | None = None
 
 
-class LowConfidenceClaimItem(BaseModel):
+class LowConfidenceClaimItem(ReviewBrief):
     claim_id: str
     subject_id: str
     predicate: str
     confidence: float
     support_kind: str
+    statement: str | None = None
+    excerpt: str | None = None
 
 
-class ContradictionItem(BaseModel):
+class ContradictionItem(ReviewBrief):
     claim_id: str
     superseded_by: str
     subject_id: str
     predicate: str
+    statement: str | None = None
+    superseded_by_statement: str | None = None
 
 
-class DisambiguationItem(BaseModel):
+class DisambiguationItem(ReviewBrief):
     token: str
     question: str
     options: Any
     created_at: str
+    # Provisional binds only (#8): the guess, why it looks wrong, its group.
+    surface: str | None = None
+    guessed_entity_id: str | None = None
+    guessed_name: str | None = None
+    excerpt: str | None = None
+    warning: ReviewWarning | None = None
+    group_size: int | None = None
+    group_tokens: list[str] | None = None
+    group_of: str | None = None
 
 
-class ProposedCorrectionItem(BaseModel):
+class ProposedCorrectionItem(ReviewBrief):
     id: str
     target_kind: str
     target_id: str
     suggested_change: Any
     reason: str | None
     created_at: str
+    target_excerpt: str | None = None
 
 
-class SplitCandidateItem(BaseModel):
+class SplitCandidateItem(ReviewBrief):
     entity_id: str
     canonical_name: str
     kind: str
@@ -471,6 +522,11 @@ class ReviewQueueResult(BaseModel):
     # Over-connected "god node" entities surfaced by the read-time degree pass
     # (mindgrapes-server#15). Defaults to [] so pre-#15 clients are unaffected.
     split_candidates: list[SplitCandidateItem] = []
+    # Full pending count per surface the call loaded, before review_queue's
+    # limit cut (#143 S5); surfaces not loaded by a scoped kind are absent.
+    totals: dict[str, int] = {}
+    # Loaded surfaces whose totals entry is only the capped list length.
+    totals_capped: list[str] = []
 
 
 class ProposeCorrectionResult(BaseModel):

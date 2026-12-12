@@ -677,6 +677,39 @@ def test_update_experience_threads_viewer_and_dumps_patch(monkeypatch):
     assert sc["changed_fields"] == ["source_ref"]
 
 
+def test_resolve_correction_threads_viewer_for_the_owner_check(monkeypatch):
+    captured = {}
+
+    def fake(proposal_id, decision, **kw):
+        captured.update(id=proposal_id, decision=decision, **kw)
+        return {
+            "id": proposal_id,
+            "decision": decision,
+            "status": "applied",
+            "dispatched_tool": "soft_delete_experience",
+            "result": {"already_deleted": False},
+        }
+
+    monkeypatch.setattr(reviews, "resolve_correction", fake)
+
+    class _Tok:
+        claims = {"sub": "owner-1"}
+
+    monkeypatch.setattr(guards_mod, "get_access_token", lambda: _Tok())
+    server = build_server()
+
+    async def go():
+        async with Client(server) as c:
+            return await c.call_tool(
+                "resolve_correction", {"id": "p1", "decision": "apply"}
+            )
+
+    sc = _run(go()).structured_content
+    assert captured["viewer"] == "owner-1"
+    assert captured["id"] == "p1"
+    assert sc["dispatched_tool"] == "soft_delete_experience"
+
+
 def test_request_disambiguation_dumps_option_models(monkeypatch):
     captured = {}
 
@@ -795,3 +828,261 @@ def test_review_queue_serializes(monkeypatch):
     sc = _run(go()).structured_content
     assert sc["merge_candidates"] == []
     assert sc["merge_candidates_deferred"] == 3
+
+
+def _briefed_queue_stubs(monkeypatch):
+    """Stub review_queue and the brief lookups with one item on every surface."""
+    from openbrain.brain.services import review_briefs
+
+    options = [
+        {"label": "Same as iOS 27", "value": {"action": "confirm"}},
+        {"label": "Different", "value": {"action": "reject"}},
+    ]
+    queue = {
+        "merge_candidates": [
+            {
+                "id": "mc1",
+                "entity_a": "ea",
+                "entity_b": "eb",
+                "similarity": 0.8,
+                "created_at": datetime(2026, 6, 20, tzinfo=UTC),
+            }
+        ],
+        "merge_candidates_deferred": 0,
+        "low_confidence_claims": [
+            {
+                "claim_id": "c1",
+                "subject_id": "ea",
+                "predicate": "works_at",
+                "confidence": 0.3,
+                "support_kind": "inferred",
+            }
+        ],
+        "contradictions": [
+            {
+                "claim_id": "c2",
+                "superseded_by": "c3",
+                "subject_id": "ea",
+                "predicate": "lives_in",
+            }
+        ],
+        "disambiguations": [
+            {
+                "token": "t1",
+                "question": "Is iOS 26 iOS 27?",
+                "options": options,
+                "created_at": datetime(2026, 6, 20, tzinfo=UTC),
+            }
+        ],
+        "proposed_corrections": [
+            {
+                "id": "p1",
+                "target_kind": "entity",
+                "target_id": "ea",
+                "suggested_change": {"action": "rename", "new_canonical_name": "Ada"},
+                "reason": None,
+                "created_at": datetime(2026, 6, 20, tzinfo=UTC),
+            }
+        ],
+        "split_candidates": [
+            {
+                "entity_id": "e9",
+                "canonical_name": "Stuff",
+                "kind": "concept",
+                "degree": 9,
+            }
+        ],
+    }
+    monkeypatch.setattr(reviews, "review_queue", lambda kind: queue)
+
+    def names(rows, surface):
+        for row in rows:
+            row.update(entity_a_name="Ada", entity_b_name="Ada L", subject_name="Ada")
+        return rows
+
+    def details(rows, viewer):
+        for row in rows:
+            row.update(statement="Ada works_at Acme", source_excerpt="Ada at Acme")
+        return rows
+
+    monkeypatch.setattr(reviews, "attach_entity_names", names)
+    monkeypatch.setattr(reviews, "attach_claim_details", details)
+    monkeypatch.setattr(reviews, "attach_correction_targets", lambda rows, v: rows)
+    monkeypatch.setattr(
+        reviews,
+        "_disambiguation_bindings",
+        lambda rows: {
+            "t1": {
+                "surface": "iOS 26",
+                "guessed_name": "iOS 27",
+                "guessed_id": "g",
+                "source": "capture",
+                "entity_kind": "product",
+                "experience_id": "x1",
+            }
+        },
+    )
+    monkeypatch.setattr(review_briefs, "_note_excerpts", lambda ids, v: {})
+    monkeypatch.setattr(review_briefs, "_entity_names", lambda ids: {"ea": "Ada"})
+    monkeypatch.setattr(
+        review_briefs,
+        "_claim_statements",
+        lambda ids: {i: f"statement {i}" for i in ids},
+    )
+
+
+def test_review_queue_items_carry_briefs_over_the_wire(monkeypatch):
+    _briefed_queue_stubs(monkeypatch)
+    server = build_server()
+
+    async def go():
+        async with Client(server) as c:
+            return await c.call_tool("review_queue", {})
+
+    sc = _run(go()).structured_content
+    for surface in (
+        "merge_candidates",
+        "low_confidence_claims",
+        "contradictions",
+        "disambiguations",
+        "proposed_corrections",
+        "split_candidates",
+    ):
+        item = sc[surface][0]
+        assert item["summary"] and item["if_skipped"], surface
+        assert isinstance(item["choices"], list), surface
+    bind = sc["disambiguations"][0]
+    assert bind["warning"] == {
+        "kind": "numbers",
+        "reason": bind["warning"]["reason"],
+        "hard": True,
+    }
+    assert sc["merge_candidates"][0]["entity_a_name"] == "Ada"
+    # Shipped fields survive alongside the brief.
+    assert sc["merge_candidates"][0]["created_at"] == "2026-06-20T00:00:00.000Z"
+
+
+def test_review_queue_how_names_real_tools_with_valid_args(monkeypatch):
+    _briefed_queue_stubs(monkeypatch)
+    server = build_server()
+
+    async def go():
+        async with Client(server) as c:
+            tools = {t.name: t.inputSchema for t in await c.list_tools()}
+            return tools, (await c.call_tool("review_queue", {})).structured_content
+
+    tools, sc = _run(go())
+    calls = [
+        choice["how"]
+        for key, items in sc.items()
+        if isinstance(items, list)
+        for item in items
+        for choice in item["choices"]
+        if choice["how"]
+    ]
+    assert {h["tool"] for h in calls} == {
+        "merge_entities",
+        "retract_claim",
+        "resolve_disambiguation",
+        "resolve_correction",
+        "split_entity",
+    }
+    for how in calls:
+        schema = tools[how["tool"]]
+        assert set(how["args"]) <= set(schema["properties"]), how
+        if how["tool"] != "split_entity":
+            assert set(schema.get("required", [])) <= set(how["args"]), how
+
+
+def test_review_queue_threads_viewer_into_briefs(monkeypatch):
+    from openbrain.brain.services import review_briefs
+
+    captured = {}
+    empty = {
+        k: []
+        for k in (
+            "merge_candidates",
+            "low_confidence_claims",
+            "contradictions",
+            "disambiguations",
+            "proposed_corrections",
+        )
+    }
+    monkeypatch.setattr(reviews, "review_queue", lambda kind: empty)
+
+    def describe(queue, viewer, limit, *, kind="all"):
+        captured["viewer"] = viewer
+        captured["limit"] = limit
+        captured.setdefault("kinds", []).append(kind)
+        return queue
+
+    monkeypatch.setattr(review_briefs, "describe_review_queue", describe)
+
+    class _Tok:
+        claims = {"sub": "42"}
+
+    monkeypatch.setattr(guards_mod, "get_access_token", lambda: _Tok())
+    server = build_server()
+
+    async def go():
+        async with Client(server) as c:
+            await c.call_tool("review_queue", {"kind": "disambiguations"})
+            await c.call_tool("review_queue", {"limit": 25})
+
+    _run(go())
+    assert captured["viewer"] == "42"
+    assert captured["limit"] == 25
+    assert captured["kinds"] == ["disambiguations", "all"]
+
+
+def test_review_queue_description_documents_the_brief_fields():
+    from openbrain.mcp import descriptions
+
+    text = descriptions.REVIEW_QUEUE
+    for field in (
+        "summary",
+        "if_skipped",
+        "choices",
+        "warning",
+        "group_size",
+        "warning.hard",
+        "group_of",
+        "limit",
+        "totals",
+        "totals_capped",
+    ):
+        assert field in text, field
+    for section in ("Use when:", "Don't use when:", "On empty result:", "Cost:"):
+        assert section in text
+
+
+def test_review_queue_limit_is_optional_and_positive(monkeypatch):
+    _briefed_queue_stubs(monkeypatch)
+    server = build_server()
+
+    async def go():
+        async with Client(server) as c:
+            schema = next(
+                t.inputSchema for t in await c.list_tools() if t.name == "review_queue"
+            )
+            limited = await c.call_tool("review_queue", {"limit": 1})
+            with pytest.raises(ToolError):
+                await c.call_tool("review_queue", {"limit": 0})
+            return schema, limited.structured_content
+
+    schema, sc = _run(go())
+    assert "limit" not in schema.get("required", [])
+    assert sc["totals"]["merge_candidates"] == 1
+    assert len(sc["split_candidates"]) == 1
+
+
+def test_resolve_correction_description_says_an_experience_delete_is_not_reversible():
+    from openbrain.mcp import descriptions
+
+    reversible = next(
+        line
+        for line in descriptions.RESOLVE_CORRECTION.splitlines()
+        if line.startswith("Reversible:")
+    )
+    assert not reversible.startswith("Reversible: yes")
+    assert "experience" in reversible and "undelete" in reversible

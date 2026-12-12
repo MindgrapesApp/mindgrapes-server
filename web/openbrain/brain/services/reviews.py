@@ -4,16 +4,28 @@
 
 review_queue surfaces five queues; propose_correction queues a non-destructive
 fix; resolve_correction drains one by dispatching to the matching repair tool
-(split/rename/retract) under an atomic conditional UPDATE; request/resolve
-disambiguation move a token-keyed user choice through its lifecycle.
+(split/rename/retract claim/soft-delete experience) under an atomic conditional
+UPDATE; request/resolve disambiguation move a token-keyed user choice through
+its lifecycle.
 """
 
 import json
+import logging
 
 from django.db import transaction
 
+from openbrain.brain.auth import can_viewer_read
 from openbrain.brain.db import brain_cursor, dictfetchall, parse_json
-from openbrain.brain.services import entities
+from openbrain.brain.exceptions import (
+    EntityMerged,
+    ExperienceNotFound,
+    NotOwner,
+    ReviewActionRefused,
+    Superseded,
+)
+from openbrain.brain.services import deletes, entities, guess_checks, review_guidance
+
+logger = logging.getLogger(__name__)
 
 # Special status string surfaced verbatim to the consuming LLM so callers know to
 # surface the options to the user instead of guessing.
@@ -129,31 +141,109 @@ LOW_IMPACT_MERGE_SQL = """
 """
 
 
+# Husk gate (#143 S4): a side with no mention and no live claim is a husk, so a
+# merge decision on it changes no retrieval; the pair is deferred like the
+# concept pairs above and resurfaces once the husk gains either. Counted over
+# the side's live entity (merged_into is one level deep, init/23) and the
+# entities merged into it, because a merge never rewrites mentions or claims.
+# Each piece joins from the member entities so the lookups ride the pkey,
+# entities_merged_into_idx, mentions_entity_idx and the partial claims indexes;
+# subject and object are separate legs because an OR join would scan claims.
+def _side_members(alias: str) -> str:
+    live = f"coalesce({alias}.merged_into, {alias}.id)"
+    return f"x.id = {live} or x.merged_into = {live}"
+
+
+def _claim_ids(where: str, column: str) -> str:
+    return (
+        f"select c.id from brain.entities x join brain.claims c on c.{column} = x.id "
+        f"where ({where}) and c.polarity <> 'retracted'"
+    )
+
+
+def _husk_side(alias: str) -> str:
+    where = _side_members(alias)
+    return f"""
+    (not exists (select 1 from brain.entities x
+                  join brain.mentions m on m.entity_id = x.id where ({where}))
+     and not exists ({_claim_ids(where, "subject_id")})
+     and not exists ({_claim_ids(where, "object_entity_id")}))"""
+
+
+HUSK_MERGE_SQL = f"{_husk_side('ea')} or {_husk_side('eb')}"
+
+# Every pending pair the review list hides and the badge leaves out. Fragment
+# expects the mc/ea/eb aliases; shared with mcp_reads._PENDING_REVIEWS_SQL.
+DEFERRED_MERGE_SQL = f"({LOW_IMPACT_MERGE_SQL}) or ({HUSK_MERGE_SQL})"
+
+# What a merge decision puts at stake: distinct notes mentioning either side and
+# distinct live claims touching either side, each over the live entity and the
+# entities merged into it. Expects the mc/ea/eb aliases.
+_BOTH = f"{_side_members('ea')} or {_side_members('eb')}"
+_STAKES_COLUMNS = f"""
+    (select count(distinct m.experience_id) from brain.entities x
+       join brain.mentions m on m.entity_id = x.id
+      where ({_BOTH}))::int as stakes_notes,
+    (select count(*) from ({_claim_ids(_BOTH, "subject_id")}
+                           union {_claim_ids(_BOTH, "object_entity_id")}) s
+    )::int as stakes_claims
+"""
+
+
 def _load_merge_candidates(cursor) -> tuple[list[dict], int]:
+    """Pending visible pairs, most at stake first (#143 S4), plus the deferred count.
+
+    Order: notes plus claims at stake, then similarity, then age. Rows keep
+    stakes_notes / stakes_claims; review_queue drops them unless asked for
+    stakes, so the MCP row shape stays the five fields of MergeCandidateItem and
+    the /review page reuses these figures instead of computing them again.
+    """
     # ponytail: correlated subqueries per pending pair — fine at review-queue
     # scale, same rationale as _mention_counts.
     cursor.execute(
         f"""
-        select mc.id::text, mc.entity_a::text as entity_a,
-               mc.entity_b::text as entity_b, mc.similarity, mc.created_at,
-               ({LOW_IMPACT_MERGE_SQL}) as low_impact
-          from brain.merge_candidates mc
-          join brain.entities ea on ea.id = mc.entity_a
-          join brain.entities eb on eb.id = mc.entity_b
-         where mc.status = 'pending'
-         order by mc.similarity desc, mc.created_at
+        select * from (
+          select mc.id::text, mc.entity_a::text as entity_a,
+                 mc.entity_b::text as entity_b, mc.similarity, mc.created_at,
+                 ({DEFERRED_MERGE_SQL}) as deferred,
+                 {_STAKES_COLUMNS}
+            from brain.merge_candidates mc
+            join brain.entities ea on ea.id = mc.entity_a
+            join brain.entities eb on eb.id = mc.entity_b
+           where mc.status = 'pending'
+        ) p
+         order by p.stakes_notes + p.stakes_claims desc, p.similarity desc,
+                  p.created_at
         """
     )
     rows = dictfetchall(cursor)
     visible: list[dict] = []
     deferred = 0
     for row in rows:
-        if row.pop("low_impact"):
+        if row.pop("deferred"):
             deferred += 1
             continue
         row["similarity"] = float(row["similarity"])
         visible.append(row)
     return visible, deferred
+
+
+def _merge_stakes(candidate_ids: list[str]) -> dict[str, dict]:
+    """Notes and claims at stake per merge candidate id, as the list is ordered."""
+    if not candidate_ids:
+        return {}
+    with brain_cursor() as cursor:
+        cursor.execute(
+            f"""
+            select mc.id::text as id, {_STAKES_COLUMNS}
+              from brain.merge_candidates mc
+              join brain.entities ea on ea.id = mc.entity_a
+              join brain.entities eb on eb.id = mc.entity_b
+             where mc.id = any(%s::uuid[])
+            """,
+            [candidate_ids],
+        )
+        return {row.pop("id"): row for row in dictfetchall(cursor)}
 
 
 # --- god-node (split candidate) detection (mindgrapes-server#15) --------------
@@ -231,6 +321,11 @@ def _load_split_candidates(cursor) -> list[dict]:
     return dictfetchall(cursor)
 
 
+# Most rows the low-confidence and contradiction loaders return; review_briefs
+# reports a true count past it.
+REVIEW_LIST_CAP = 200
+
+
 def _load_low_confidence_claims(cursor) -> list[dict]:
     cursor.execute(
         """
@@ -238,15 +333,16 @@ def _load_low_confidence_claims(cursor) -> list[dict]:
                c.subject_id::text  as subject_id,
                c.predicate         as predicate,
                c.confidence        as confidence,
-               cs.support_kind::text as support_kind
+               'inferred'::text    as support_kind
           from brain.claims c
-          join brain.claim_sources cs on cs.claim_id = c.id
          where c.polarity <> 'retracted'
-           and cs.support_kind = 'inferred'
            and c.confidence < 0.6
+           and exists (select 1 from brain.claim_sources cs
+                        where cs.claim_id = c.id and cs.support_kind = 'inferred')
          order by c.confidence asc
-         limit 200
-        """
+         limit %s
+        """,
+        [REVIEW_LIST_CAP],
     )
     rows = dictfetchall(cursor)
     for row in rows:
@@ -265,8 +361,9 @@ def _load_contradictions(cursor) -> list[dict]:
          where c.superseded_by is not null
            and c.polarity <> 'retracted'
          order by c.created_at desc
-         limit 200
-        """
+         limit %s
+        """,
+        [REVIEW_LIST_CAP],
     )
     return dictfetchall(cursor)
 
@@ -313,14 +410,16 @@ _REVIEW_LOADERS = (
 )
 
 
-def review_queue(kind: str = "all") -> dict:
+def review_queue(kind: str = "all", *, stakes: bool = False) -> dict:
     """Return items awaiting human review across six surfaces.
 
     kind scopes to one surface; default 'all' returns every queue. Read-only —
     including the split_candidates god-node pass (#15), which computes entity
     degree at read time and writes nothing. merge_candidates_deferred counts the
-    pending pairs hidden by the low-impact gate (LOW_IMPACT_MERGE_SQL) so the
-    truncation is visible, not silent.
+    pending pairs hidden by the low-impact gate (DEFERRED_MERGE_SQL: the concept
+    rule plus husk pairs) so the truncation is visible, not silent. stakes=True
+    keeps each merge row's stakes_notes / stakes_claims (the /review page shows
+    them); the default drops them, keeping the MCP row shape.
     """
     result: dict = {key: [] for key, _ in _REVIEW_LOADERS}
     result["merge_candidates_deferred"] = 0
@@ -330,6 +429,9 @@ def review_queue(kind: str = "all") -> dict:
                 continue
             if key == "merge_candidates":
                 result[key], result["merge_candidates_deferred"] = loader(cursor)
+                if not stakes:
+                    for row in result[key]:
+                        del row["stakes_notes"], row["stakes_claims"]
             else:
                 result[key] = loader(cursor)
     return result
@@ -370,6 +472,11 @@ def attach_entity_names(rows: list[dict], surface: str) -> list[dict]:
             lookup = {row["id"]: row for row in dictfetchall(cursor)}
 
     counts = _mention_counts(rows, lookup) if surface == "merge_candidates" else {}
+    # Rows from review_queue(stakes=True) already carry their stakes.
+    unstaked = [r["id"] for r in rows if r.get("id") and "stakes_notes" not in r]
+    stakes = (
+        _merge_stakes(unstaked) if surface == "merge_candidates" and unstaked else {}
+    )
 
     def _live_id(side_id):
         ent = lookup.get(side_id)
@@ -382,9 +489,377 @@ def attach_entity_names(rows: list[dict], surface: str) -> list[dict]:
                 row[f"{side}_name"] = ent["canonical_name"] if ent else None
                 row[f"{side}_kind"] = ent["kind"] if ent else None
                 row[f"{side}_count"] = counts.get(_live_id(row.get(side)), 0)
+            row.update(stakes.get(row.get("id"), {}))
         else:
             ent = lookup.get(row.get("subject_id"))
             row["subject_name"] = ent["canonical_name"] if ent else None
+    return rows
+
+
+def attach_correction_targets(rows: list[dict], viewer: str | None) -> list[dict]:
+    """Attach the note excerpt an experience-targeted correction is about.
+
+    Like attach_entity_names this is web-only display enrichment; the MCP
+    review_queue shape is untouched. The read is viewer-scoped: a note the viewer
+    may not read (or that no longer exists) gets target_excerpt None. Rows are
+    mutated in place and returned.
+    """
+    ids = {r["target_id"] for r in rows if r.get("target_kind") == "experience"}
+    if not ids:
+        return rows
+    with brain_cursor() as cursor:
+        cursor.execute(
+            """
+            select id::text, left(content, 400) as excerpt, owner,
+                   visibility::text as visibility, deleted_at is not null as deleted
+              from brain.experiences
+             where id = any(%s::uuid[])
+            """,
+            [list(ids)],
+        )
+        lookup = {
+            r["id"]: r
+            for r in dictfetchall(cursor)
+            if can_viewer_read(viewer, r["owner"], r["visibility"])
+        }
+    for row in rows:
+        exp = lookup.get(row.get("target_id"))
+        if row.get("target_kind") == "experience":
+            row["target_excerpt"] = exp["excerpt"] if exp else None
+            row["target_deleted"] = exp["deleted"] if exp else False
+    return rows
+
+
+def attach_claim_details(rows: list[dict], viewer: str | None) -> list[dict]:
+    """Attach a readable statement and one source-note excerpt to claim rows.
+
+    Display enrichment for the low-confidence surface (#143 S2); the review_queue
+    shape is untouched. subject_name is kept when attach_entity_names already
+    set it, else filled here. The object entity name follows merged_into to the
+    live entity. The excerpt is
+    the newest non-deleted source the viewer may read, preferring an inferred
+    one; with none, source_id and source_excerpt are None. Mutates and returns.
+    """
+    ids = [r["claim_id"] for r in rows if r.get("claim_id")]
+    if not ids:
+        return rows
+    with brain_cursor() as cursor:
+        cursor.execute(
+            """
+            select c.id::text as claim_id, c.predicate_detail, c.object_literal,
+                   s.canonical_name as subject_name,
+                   coalesce(live.id, o.id)::text as object_id,
+                   coalesce(live.canonical_name, o.canonical_name) as object_name
+              from brain.claims c
+              join brain.entities s on s.id = c.subject_id
+              left join brain.entities o on o.id = c.object_entity_id
+              left join brain.entities live on live.id = o.merged_into
+             where c.id = any(%s::uuid[])
+            """,
+            [ids],
+        )
+        claims = {r["claim_id"]: r for r in dictfetchall(cursor)}
+        cursor.execute(
+            """
+            select cs.claim_id::text as claim_id, e.id::text as id,
+                   left(e.content, 400) as excerpt, e.owner,
+                   e.visibility::text as visibility
+              from brain.claim_sources cs
+              join brain.experiences e on e.id = cs.experience_id
+             where cs.claim_id = any(%s::uuid[])
+               and e.deleted_at is null
+             order by (cs.support_kind = 'inferred') desc, e.captured_at desc
+            """,
+            [ids],
+        )
+        sources: dict[str, dict] = {}
+        for src in dictfetchall(cursor):
+            if src["claim_id"] in sources:
+                continue
+            if can_viewer_read(viewer, src["owner"], src["visibility"]):
+                sources[src["claim_id"]] = src
+    for row in rows:
+        claim = claims.get(row.get("claim_id"), {})
+        src = sources.get(row.get("claim_id"))
+        row["subject_name"] = row.get("subject_name") or claim.get("subject_name")
+        row["predicate_detail"] = claim.get("predicate_detail")
+        row["object_id"] = claim.get("object_id")
+        row["object_name"] = claim.get("object_name")
+        row["object_literal"] = claim.get("object_literal")
+        row["statement"] = review_guidance.claim_statement(
+            row.get("subject_name"),
+            row.get("predicate"),
+            row["predicate_detail"],
+            row["object_name"],
+            row["object_literal"],
+        )
+        row["source_id"] = src["id"] if src else None
+        row["source_excerpt"] = src["excerpt"] if src else None
+    return rows
+
+
+def _disambiguation_bindings(rows: list[dict]) -> dict[str, dict]:
+    """token -> binding for provisional binds: the guessed live entity (id, name),
+    surface, source, entity_kind and experience_id from the context."""
+    tokens = [r["token"] for r in rows if r.get("token")]
+    if not tokens:
+        return {}
+    with brain_cursor() as cursor:
+        cursor.execute(
+            """
+            select d.token::text as token, d.context,
+                   coalesce(live.canonical_name, e.canonical_name) as guessed_name,
+                   coalesce(live.id, e.id)::text as guessed_id
+              from brain.disambiguations d
+              left join brain.entities e
+                on e.id = case
+                     when d.context->>'provisional_entity_id'
+                          ~* '^[0-9a-f-]{36}$'
+                     then (d.context->>'provisional_entity_id')::uuid
+                   end
+              left join brain.entities live on live.id = e.merged_into
+             where d.token = any(%s::uuid[])
+            """,
+            [tokens],
+        )
+        found = dictfetchall(cursor)
+    bindings = {}
+    for row in found:
+        context = parse_json(row["context"]) if row.get("context") else {}
+        if context.get("kind") != PROVISIONAL_BINDING_KIND:
+            continue
+        bindings[row["token"]] = {
+            "guessed_name": row["guessed_name"],
+            "guessed_id": row["guessed_id"],
+            "surface": context.get("surface"),
+            "source": context.get("source", SOURCE_CAPTURE),
+            "entity_kind": context.get("entity_kind"),
+            "experience_id": context.get("experience_id"),
+        }
+    return bindings
+
+
+# Groups shown per page of the provisional-bind checklist (#143 S3).
+GUESS_PAGE_SIZE = 50
+
+
+def _guess_excerpts(groups: list[dict], viewer: str | None) -> None:
+    """Attach up to three viewer-readable, non-deleted source excerpts per group."""
+    ids = {x for g in groups for x in g["experience_ids"]}
+    found = {}
+    if ids:
+        with brain_cursor() as cursor:
+            cursor.execute(
+                """
+                select id::text, left(content, 400) as excerpt, owner,
+                       visibility::text as visibility
+                  from brain.experiences
+                 where id = any(%s::uuid[]) and deleted_at is null
+                """,
+                [list(ids)],
+            )
+            found = {
+                r["id"]: r
+                for r in dictfetchall(cursor)
+                if can_viewer_read(viewer, r["owner"], r["visibility"])
+            }
+    for group in groups:
+        readable = [
+            found[x] for x in dict.fromkeys(group["experience_ids"]) if x in found
+        ]
+        group["excerpts"] = [
+            {"id": r["id"], "excerpt": r["excerpt"]} for r in readable[:3]
+        ]
+
+
+def bind_checklist(
+    rows: list[dict],
+    viewer: str | None,
+    *,
+    query: str | None = None,
+    limit: int = GUESS_PAGE_SIZE,
+) -> tuple[list[dict], dict]:
+    """Split pending disambiguation rows into plain questions and the bind checklist.
+
+    Provisional binds (#8) are grouped by surface and live guessed entity,
+    flagged and ordered by guess_checks (#143 S3); query keeps groups whose
+    surface or guessed name contains it (case-insensitive). Only the first
+    ``limit`` groups get excerpts (viewer-scoped) and per-row checklist lines
+    (review_guidance.checklist_guidance); the rest are counted. Returns (plain rows, {groups, total_groups,
+    total_guesses, shown, query}). Display enrichment only: writes nothing.
+    """
+    bindings = _disambiguation_bindings(rows)
+    plain = [r for r in rows if r.get("token") not in bindings]
+    binds = [
+        {**bindings[r["token"]], "token": r["token"], "options": r.get("options")}
+        for r in rows
+        if r.get("token") in bindings
+    ]
+    groups = guess_checks.group_binds(binds)
+    needle = (query or "").strip().casefold()
+    if needle:
+        groups = [
+            g
+            for g in groups
+            if needle in g["surface"].casefold()
+            or needle in (g["guessed_name"] or "").casefold()
+        ]
+    page = groups[:limit]
+    _guess_excerpts(page, viewer)
+    first = {b["token"]: b for b in binds}
+    for group in page:
+        bind = {**first[group["tokens"][0]], "guessed_name": group["guessed_name"]}
+        group["checklist_guidance"] = review_guidance.checklist_guidance(
+            bind, group["count"]
+        )
+    return plain, {
+        "groups": page,
+        "total_groups": len(groups),
+        "total_guesses": sum(g["count"] for g in groups),
+        "shown": len(page),
+        "query": (query or "").strip(),
+    }
+
+
+def _option_for(options: list[dict], action: str) -> dict | None:
+    return next(
+        (o for o in options if (o.get("value") or {}).get("action") == action), None
+    )
+
+
+def _resolve_listed_bind(token, choice, row, reject_into_entity_id=None) -> dict:
+    """One bulk decision on a re-read token row; never raises."""
+    context = parse_json(row["context"]) if row and row.get("context") else {}
+    result = {
+        "token": token,
+        "choice": choice,
+        "reason": None,
+        "surface": context.get("surface"),
+        "new_entity_id": None,
+        "code": None,
+    }
+    if row is None or row["status"] != "pending":
+        result["outcome"] = "already_handled"
+        return result
+    option = _option_for(parse_json(row["options"]) or [], choice)
+    if context.get("kind") != PROVISIONAL_BINDING_KIND or option is None:
+        result["outcome"] = "refused"
+        result["reason"] = "this is not a guessed link"
+        result["code"] = "not_a_guess"
+        return result
+    try:
+        done = resolve_disambiguation(
+            token,
+            {"label": option.get("label")},
+            reject_into_entity_id=reject_into_entity_id,
+        )
+        result["outcome"] = "confirmed" if choice == "confirm" else "rejected"
+        reconciliation = done.get("reconciliation") or {}
+        if reconciliation.get("target_created"):
+            result["new_entity_id"] = reconciliation.get("target_entity_id")
+    except ReviewActionRefused as exc:
+        result["outcome"] = "refused"
+        result["reason"] = str(exc)
+        result["code"] = exc.code
+    except ValueError:
+        result["outcome"] = "already_handled"
+    except Exception:
+        logger.exception("bulk resolve of disambiguation %s failed", token)
+        result["outcome"] = "refused"
+        result["reason"] = "something went wrong while applying it"
+        result["code"] = "error"
+    return result
+
+
+def resolve_provisional_binds(
+    confirm: list[str],
+    reject: list[str],
+    *,
+    reject_groups: list[list[str]] | None = None,
+) -> list[dict]:
+    """Confirm or reject each listed provisional-bind token, one at a time (#143 S3).
+
+    Acts only on the tokens passed in. Each is re-read first: gone or no longer
+    pending is already_handled; a token that is not a provisional bind is
+    refused untouched. The rest go through resolve_disambiguation with the
+    stored option whose action matches, so each commits (and audits) on its
+    own and a failure never blocks the others.
+
+    reject_groups are checklist rows (the same surface guessed as the same
+    entity): the first token that rejects successfully mints the new entity,
+    and the rest are rejected into it, so a group makes one entity, not one
+    per note. Tokens before it that fail (refused, already handled) do not
+    stop the later ones from sharing it. A token in ``reject``
+    is a group of one. Returns one result per token: {token, choice, outcome
+    (confirmed / rejected / refused / already_handled), reason, code (the
+    refusal's code, or None), surface, new_entity_id}.
+    """
+    groups = [list(g) for g in reject_groups or [] if g] + [[t] for t in reject]
+    tokens = list(confirm) + [t for g in groups for t in g]
+    if not tokens:
+        return []
+    with brain_cursor() as cursor:
+        cursor.execute(
+            """
+            select token::text as token, status::text as status, options, context
+              from brain.disambiguations
+             where token = any(%s::uuid[])
+            """,
+            [tokens],
+        )
+        current = {r["token"]: r for r in dictfetchall(cursor)}
+    results = [_resolve_listed_bind(t, "confirm", current.get(t)) for t in confirm]
+    for group in groups:
+        into = None
+        for token in group:
+            result = _resolve_listed_bind(token, "reject", current.get(token), into)
+            into = into or result["new_entity_id"]
+            results.append(result)
+    return results
+
+
+def _correction_plan(row: dict) -> dict | None:
+    change = row.get("suggested_change")
+    if not isinstance(change, dict):
+        return None
+    try:
+        return plan_correction_dispatch(
+            change, row.get("target_id"), target_kind=row.get("target_kind")
+        )
+    except ValueError:
+        return None
+
+
+def attach_review_guidance(rows: list[dict], surface: str) -> list[dict]:
+    """Attach row["guidance"]: what each button does and what skipping does.
+
+    Built by the pure review_guidance builders (#143 S2). Merge rows expect
+    attach_entity_names to have run. Disambiguation rows look up their context
+    so a provisional bind (already in effect) reads differently from a plain
+    question. Not viewer-scoped: it reads entity names and the queue rows only.
+    """
+    if surface == "disambiguations":
+        bindings = _disambiguation_bindings(rows)
+    for row in rows:
+        if surface == "merge_candidates":
+            guidance = review_guidance.merge_guidance(
+                row.get("entity_a_name"), row.get("entity_b_name")
+            )
+        elif surface == "proposed_corrections":
+            guidance = review_guidance.correction_guidance(
+                _correction_plan(row), row.get("target_kind")
+            )
+        elif surface == "disambiguations":
+            guidance = review_guidance.disambiguation_guidance(
+                row.get("options") or [], bindings.get(row.get("token"))
+            )
+        elif surface == "low_confidence_claims":
+            guidance = review_guidance.low_confidence_guidance()
+        elif surface == "contradictions":
+            guidance = review_guidance.contradiction_guidance()
+        else:
+            continue
+        row["guidance"] = guidance
     return rows
 
 
@@ -483,6 +958,39 @@ def propose_correction(
     return {"id": new_id, "status": "pending"}
 
 
+def _refusal(exc: Exception) -> ReviewActionRefused | None:
+    """A coded refusal for a repair that refused, or None for a real crash.
+
+    ExperienceNotFound / NotOwner stringify to a bare id, so name the refusal.
+    The code (and fields) let /review pick its sentence without reading the
+    message; a ReviewActionRefused raised further down keeps its own.
+    """
+    if isinstance(exc, ReviewActionRefused):
+        return exc
+    if isinstance(exc, ExperienceNotFound):
+        return ReviewActionRefused(
+            "the note was not found, or you cannot read it", code="note_not_found"
+        )
+    if isinstance(exc, NotOwner):
+        return ReviewActionRefused(
+            "only the note's owner can delete it", code="not_owner"
+        )
+    if isinstance(exc, Superseded):
+        return ReviewActionRefused(
+            "the note has been superseded by a newer version", code="superseded"
+        )
+    if isinstance(exc, EntityMerged):
+        return ReviewActionRefused(
+            str(exc),
+            code="entity_merged",
+            entity_id=exc.entity_id,
+            merged_into=exc.merged_into,
+        )
+    if isinstance(exc, ValueError):
+        return ReviewActionRefused(str(exc))
+    return None
+
+
 def _assert_proposal_was_pending(proposal_id: str):
     """Raise a precise error when a conditional claim updated zero rows."""
     with brain_cursor() as cursor:
@@ -498,12 +1006,102 @@ def _assert_proposal_was_pending(proposal_id: str):
     )
 
 
+def _references_in(entity_id: str, experience_ids) -> bool:
+    """Whether split_entity would move anything: a mention of entity_id in those
+    experiences, or a claim on it sourced from one. False means a repoint has
+    nothing to move (already moved, or a source that never matched), and
+    applying it would only mint an empty entity."""
+    if not isinstance(experience_ids, list) or not experience_ids:
+        return True
+    with brain_cursor() as cursor:
+        cursor.execute(
+            """
+            select exists (
+                     select 1 from brain.mentions
+                      where entity_id = %s::uuid
+                        and experience_id = any(%s::uuid[]))
+                or exists (
+                     select 1 from brain.claims c
+                       join brain.claim_sources cs on cs.claim_id = c.id
+                      where %s::uuid in (c.subject_id, c.object_entity_id)
+                        and cs.experience_id = any(%s::uuid[])) as found
+            """,
+            [entity_id, experience_ids, entity_id, experience_ids],
+        )
+        return bool(dictfetchall(cursor)[0]["found"])
+
+
+def _claim_polarity(claim_id: str) -> str | None:
+    with brain_cursor() as cursor:
+        cursor.execute(
+            "select polarity::text as polarity from brain.claims where id = %s::uuid",
+            [claim_id],
+        )
+        rows = dictfetchall(cursor)
+    return rows[0]["polarity"] if rows else None
+
+
+def _run_correction_plan(
+    plan: dict,
+    *,
+    reason: str | None,
+    proposal_reason: str | None,
+    resolved_by: str,
+    viewer: str | None,
+):
+    """Call the repair tool plan_correction_dispatch chose; return its outcome."""
+    tool = plan["tool"]
+    params = plan["params"]
+    if tool == "split_entity":
+        if not _references_in(params["source_entity_id"], params["experience_ids"]):
+            # Nothing to move covers both "already moved" and "never matched" (a
+            # wrong or missing source id). They look the same from here, so refuse
+            # rather than report an apply that changed nothing.
+            raise ReviewActionRefused(
+                "resolve_correction: nothing to move for this repoint",
+                code="nothing_to_move",
+            )
+        return entities.split_entity(
+            params["source_entity_id"],
+            params["experience_ids"],
+            params["into"],
+            reason=params.get("reason") or reason,
+            created_by=resolved_by,
+        )
+    elif tool == "rename_entity":
+        return entities.rename_entity(
+            params["entity_id"],
+            params["new_canonical_name"],
+            reason=params.get("reason") or reason,
+            created_by=resolved_by,
+        )
+    elif tool == "soft_delete_experience":
+        return deletes.soft_delete_experience(
+            viewer,
+            params["experience_id"],
+            reason=params.get("reason")
+            or reason
+            or proposal_reason
+            or "applied via resolve_correction",
+            created_by=resolved_by,
+        )
+    else:  # retract_claim
+        if _claim_polarity(params["claim_id"]) == "retracted":
+            return {"claim_id": params["claim_id"], "already_done": True}
+        return entities.retract_claim(
+            params["claim_id"],
+            params.get("reason") or reason or "applied via resolve_correction",
+            created_by=resolved_by,
+        )
+
+
 def resolve_correction(
     proposal_id: str,
     decision: str,
     *,
     reason: str | None = None,
     created_by: str = "mcp:resolve_correction",
+    viewer: str | None = None,
 ) -> dict:
     """Transition a proposed_corrections row pending -> applied/rejected.
 
@@ -512,7 +1110,9 @@ def resolve_correction(
     we never hold a transaction open across the dispatched repair. On apply we
     dispatch only after the claim commits; each repair tool runs in its OWN
     transaction. If the dispatch fails we roll the row back to 'pending' so it
-    can be retried.
+    can be retried, and raise ReviewActionRefused carrying the reason; a row
+    that is no longer pending raises a plain ValueError ('already <status>').
+    viewer is the owner check for an experience soft delete (None = operator).
     """
     if decision not in ("apply", "reject"):
         raise ValueError("resolve_correction: decision must be 'apply' or 'reject'")
@@ -541,7 +1141,8 @@ def resolve_correction(
             update brain.proposed_corrections
                set status = 'applied', resolved_at = now(), resolved_by = %s
              where id = %s::uuid and status = 'pending'
-          returning target_id::text as target_id, suggested_change
+          returning target_id::text as target_id, target_kind::text as target_kind,
+                    suggested_change, reason
             """,
             [resolved_by, proposal_id],
         )
@@ -549,33 +1150,22 @@ def resolve_correction(
     if not claimed:
         _assert_proposal_was_pending(proposal_id)
     target_id = claimed[0]["target_id"]
+    target_kind = claimed[0]["target_kind"]
+    proposal_reason = claimed[0]["reason"]
     suggested_change = parse_json(claimed[0]["suggested_change"])
 
     try:
-        plan = plan_correction_dispatch(suggested_change, target_id)
+        plan = plan_correction_dispatch(
+            suggested_change, target_id, target_kind=target_kind
+        )
         tool = plan["tool"]
-        params = plan["params"]
-        if tool == "split_entity":
-            outcome = entities.split_entity(
-                params["source_entity_id"],
-                params["experience_ids"],
-                params["into"],
-                reason=params.get("reason") or reason,
-                created_by=resolved_by,
-            )
-        elif tool == "rename_entity":
-            outcome = entities.rename_entity(
-                params["entity_id"],
-                params["new_canonical_name"],
-                reason=params.get("reason") or reason,
-                created_by=resolved_by,
-            )
-        else:  # retract_claim
-            outcome = entities.retract_claim(
-                params["claim_id"],
-                params.get("reason") or reason or "applied via resolve_correction",
-                created_by=resolved_by,
-            )
+        outcome = _run_correction_plan(
+            plan,
+            reason=reason,
+            proposal_reason=proposal_reason,
+            resolved_by=resolved_by,
+            viewer=viewer,
+        )
         return {
             "id": proposal_id,
             "decision": "apply",
@@ -583,7 +1173,7 @@ def resolve_correction(
             "dispatched_tool": tool,
             "result": outcome,
         }
-    except Exception:
+    except Exception as exc:
         # Dispatch failed after the claim committed: undo the stamp so the
         # proposal returns to the queue rather than lingering as phantom 'applied'.
         try:
@@ -598,7 +1188,12 @@ def resolve_correction(
                 )
         except Exception:
             pass
-        raise
+        refusal = _refusal(exc)
+        if refusal is None:
+            raise
+        if refusal is exc:
+            raise
+        raise refusal from exc
 
 
 def resolve_merge_candidate(
@@ -663,16 +1258,20 @@ def resolve_merge_candidate(
 
     pair = {candidate["entity_a"], candidate["entity_b"]}
     if winner_id not in pair:
-        raise ValueError(
+        raise ReviewActionRefused(
             "resolve_merge_candidate: winner_id must be one of the candidate's two "
-            "entities"
+            "entities",
+            code="invalid_winner",
         )
     loser_id = (pair - {winner_id}).pop()
     # merge_entities is atomic and stamps the merge_candidates row 'merged' itself;
-    # a concurrent merge surfaces as a ValueError ('already merged into ...').
-    outcome = entities.merge_entities(
-        loser_id, winner_id, reason=reason, created_by=created_by
-    )
+    # any refusal (kind mismatch, a side merged elsewhere) leaves the row pending.
+    try:
+        outcome = entities.merge_entities(
+            loser_id, winner_id, reason=reason, created_by=created_by
+        )
+    except ValueError as exc:
+        raise _refusal(exc) from exc
     return {
         "id": candidate_id,
         "decision": "confirm",
@@ -716,7 +1315,9 @@ def request_disambiguation(
     }
 
 
-def resolve_disambiguation(token: str, choice) -> dict:
+def resolve_disambiguation(
+    token: str, choice, *, reject_into_entity_id: str | None = None
+) -> dict:
     """Apply the user's choice to a pending disambiguation token.
 
     For a plain disambiguation this writes NO correction_events: the
@@ -729,6 +1330,10 @@ def resolve_disambiguation(token: str, choice) -> dict:
     bind in place and appends the surface as an alias. If the reconciliation fails
     the token is reopened so the bind resurfaces in review_queue for another
     attempt.
+
+    reject_into_entity_id (bulk group rejects, #143 S3) makes a provisional
+    reject move the mention or claims onto that existing entity instead of
+    minting a new one. Default None keeps the single-reject and MCP behavior.
     """
     with transaction.atomic(), brain_cursor() as cursor:
         cursor.execute(
@@ -750,9 +1355,10 @@ def resolve_disambiguation(token: str, choice) -> dict:
         options = parse_json(row["options"])
         resolved = match_choice(options, choice)
         if not resolved:
-            raise ValueError(
+            raise ReviewActionRefused(
                 "resolve_disambiguation: choice did not match any of the "
-                f"{len(options)} options"
+                f"{len(options)} options",
+                code="no_matching_choice",
             )
 
         cursor.execute(
@@ -772,8 +1378,10 @@ def resolve_disambiguation(token: str, choice) -> dict:
     }
     if context.get("kind") == PROVISIONAL_BINDING_KIND:
         try:
-            result["reconciliation"] = _reconcile_provisional_binding(context, resolved)
-        except Exception:
+            result["reconciliation"] = _reconcile_provisional_binding(
+                context, resolved, reject_into_entity_id=reject_into_entity_id
+            )
+        except Exception as exc:
             try:
                 with brain_cursor() as cursor:
                     cursor.execute(
@@ -787,11 +1395,27 @@ def resolve_disambiguation(token: str, choice) -> dict:
                     )
             except Exception:
                 pass
+            if isinstance(exc, ValueError):
+                raise _refusal(exc) from exc
             raise
     return result
 
 
-def _reconcile_provisional_binding(context: dict, resolved: dict) -> dict:
+def _live_entity_id(entity_id: str) -> str:
+    """The entity a merged-away id now reads as (merged_into is one level deep)."""
+    with brain_cursor() as cursor:
+        cursor.execute(
+            "select coalesce(merged_into, id)::text as live "
+            "from brain.entities where id = %s::uuid",
+            [entity_id],
+        )
+        rows = dictfetchall(cursor)
+    return rows[0]["live"] if rows else entity_id
+
+
+def _reconcile_provisional_binding(
+    context: dict, resolved: dict, *, reject_into_entity_id: str | None = None
+) -> dict:
     """Apply a resolved provisional-binding choice (#8).
 
     confirm ratifies the best-guess bind: the mention already points at the
@@ -802,7 +1426,8 @@ def _reconcile_provisional_binding(context: dict, resolved: dict) -> dict:
     visible until a human ratifies it.) reject unbinds this one guess: it repoints
     only the (experience, surface, field) mention onto a fresh entity via
     split_mention, leaving any co-mention of the same candidate in that experience
-    untouched, with a correction_events audit trail.
+    untouched, with a correction_events audit trail. A soft merge leaves the
+    mention on the merged-away guess, so reject moves it from there (#143).
 
     A claim-pass guess (#73) is rejected the same way but against a different
     target: it never wrote a mention, so split_mention would move nothing and the
@@ -811,22 +1436,27 @@ def _reconcile_provisional_binding(context: dict, resolved: dict) -> dict:
     """
     action = (resolved.get("value") or {}).get("action")
     provisional_entity_id = context["provisional_entity_id"]
+    into = (
+        {"entity_id": reject_into_entity_id}
+        if reject_into_entity_id
+        else {"canonical_name": context["surface"], "kind": context["entity_kind"]}
+    )
     if action == "confirm":
-        alias_appended = entities.append_alias(
-            provisional_entity_id, context["surface"]
-        )
+        live_entity_id = _live_entity_id(provisional_entity_id)
+        alias_appended = entities.append_alias(live_entity_id, context["surface"])
         return {
             "action": "confirmed",
-            "entity_id": provisional_entity_id,
+            "entity_id": live_entity_id,
             "alias_appended": alias_appended,
         }
     if action == "reject" and context.get("source") == SOURCE_CLAIM:
         outcome = entities.split_claims(
             provisional_entity_id,
             experience_id=context["experience_id"],
-            into={"canonical_name": context["surface"], "kind": context["entity_kind"]},
+            into=into,
             reason="provisional claim binding rejected via resolve_disambiguation",
             created_by="mcp:resolve_disambiguation:reject",
+            allow_merged_source=True,
         )
         return {"action": "repointed", **outcome}
     if action == "reject":
@@ -835,9 +1465,10 @@ def _reconcile_provisional_binding(context: dict, resolved: dict) -> dict:
             experience_id=context["experience_id"],
             surface_form=context["surface"],
             field=context["field"],
-            into={"canonical_name": context["surface"], "kind": context["entity_kind"]},
+            into=into,
             reason="provisional binding rejected via resolve_disambiguation",
             created_by="mcp:resolve_disambiguation:reject",
+            allow_merged_source=True,
         )
         return {"action": "repointed", **outcome}
     raise ValueError(
@@ -861,14 +1492,50 @@ def fold_notes_into_metadata(into: dict) -> dict:
     return {**rest, "metadata": {**existing, "notes": notes}}
 
 
-def plan_correction_dispatch(suggested_change: dict, target_id: str) -> dict:
+def _plan_repoint(suggested_change: dict, target_id: str, reason: str | None) -> dict:
+    """The split_entity plan for a repoint_participant correction."""
+    source = suggested_change.get("source_entity_id")
+    if not isinstance(source, str):
+        current = suggested_change.get("current_entity_id")
+        source = current if isinstance(current, str) else None
+    raw_ids = suggested_change.get("experience_ids")
+    experience_ids = raw_ids if isinstance(raw_ids, list) else [target_id]
+    raw_into = suggested_change.get("into")
+    if raw_into is None:
+        raw_into = suggested_change.get("new_entity")
+    if (
+        not isinstance(source, str)
+        or len(experience_ids) == 0
+        or not isinstance(raw_into, dict)
+    ):
+        raise ValueError(
+            "plan_correction_dispatch: repoint_participant requires a source "
+            "entity (source_entity_id or current_entity_id), an experience "
+            "scope (experience_ids[] or the proposal target), and a target "
+            "(into or new_entity)"
+        )
+    return {
+        "tool": "split_entity",
+        "params": {
+            "source_entity_id": source,
+            "experience_ids": experience_ids,
+            "into": fold_notes_into_metadata(raw_into),
+            "reason": reason,
+        },
+    }
+
+
+def plan_correction_dispatch(
+    suggested_change: dict, target_id: str, *, target_kind: str | None = None
+) -> dict:
     """Map a proposed_corrections.suggested_change onto the repair tool to apply.
 
     The action vocabulary is convention (it mirrors what propose_correction
     callers write), not a SQL constraint, so an unknown action raises rather than
     silently no-opping. target_id is the proposal's target, used as the natural
     fallback for rename/retract ids and as the experience scope for a
-    repoint_participant proposal filed against an experience.
+    repoint_participant proposal filed against an experience. target_kind picks
+    the soft delete for a delete/retract filed against an experience.
     """
     action = suggested_change.get("action")
     if not isinstance(action, str) or not action:
@@ -882,35 +1549,7 @@ def plan_correction_dispatch(suggested_change: dict, target_id: str) -> dict:
     reason = raw_reason if isinstance(raw_reason, str) else None
 
     if action == "repoint_participant":
-        source = suggested_change.get("source_entity_id")
-        if not isinstance(source, str):
-            current = suggested_change.get("current_entity_id")
-            source = current if isinstance(current, str) else None
-        raw_ids = suggested_change.get("experience_ids")
-        experience_ids = raw_ids if isinstance(raw_ids, list) else [target_id]
-        raw_into = suggested_change.get("into")
-        if raw_into is None:
-            raw_into = suggested_change.get("new_entity")
-        if (
-            not isinstance(source, str)
-            or len(experience_ids) == 0
-            or not isinstance(raw_into, dict)
-        ):
-            raise ValueError(
-                "plan_correction_dispatch: repoint_participant requires a source "
-                "entity (source_entity_id or current_entity_id), an experience "
-                "scope (experience_ids[] or the proposal target), and a target "
-                "(into or new_entity)"
-            )
-        return {
-            "tool": "split_entity",
-            "params": {
-                "source_entity_id": source,
-                "experience_ids": experience_ids,
-                "into": fold_notes_into_metadata(raw_into),
-                "reason": reason,
-            },
-        }
+        return _plan_repoint(suggested_change, target_id, reason)
     if action == "rename":
         new_name = suggested_change.get("new_canonical_name")
         if not isinstance(new_name, str) or not new_name.strip():
@@ -926,8 +1565,23 @@ def plan_correction_dispatch(suggested_change: dict, target_id: str) -> dict:
                 "reason": reason,
             },
         }
+    claim_id = suggested_change.get("claim_id")
+    # On an experience, delete and retract both mean "this note is wrong": the
+    # audited soft delete, which also retracts the claims it alone sourced.
+    if (
+        action in ("delete", "retract")
+        and target_kind == "experience"
+        and not isinstance(claim_id, str)
+    ):
+        return {
+            "tool": "soft_delete_experience",
+            "params": {"experience_id": target_id, "reason": reason},
+        }
+    if action == "delete":
+        raise ValueError(
+            "plan_correction_dispatch: delete applies only to an experience target"
+        )
     if action == "retract":
-        claim_id = suggested_change.get("claim_id")
         return {
             "tool": "retract_claim",
             "params": {
@@ -935,7 +1589,11 @@ def plan_correction_dispatch(suggested_change: dict, target_id: str) -> dict:
                 "reason": reason,
             },
         }
-    raise ValueError(f"plan_correction_dispatch: unknown action '{action}'")
+    raise ReviewActionRefused(
+        f"plan_correction_dispatch: unknown action '{action}'",
+        code="unknown_action",
+        action=action,
+    )
 
 
 def match_choice(options: list[dict], choice) -> dict | None:

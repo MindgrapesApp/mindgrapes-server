@@ -272,3 +272,43 @@ def test_resolve_disambiguation_reconciliation_dropped_when_absent():
         reconciliation={"action": "confirmed", "entity_id": "e"},
     )
     assert reconciled.reconciliation["action"] == "confirmed"
+
+
+def test_review_queue_items_keep_brief_fields():
+    from openbrain.mcp.schemas import ReviewQueueResult
+
+    choice = {
+        "label": "Different",
+        "effect": "Moves it.",
+        "how": {"tool": "resolve_disambiguation", "args": {"token": "t", "choice": 1}},
+        "note": None,
+    }
+    r = ReviewQueueResult(
+        merge_candidates=[],
+        low_confidence_claims=[],
+        contradictions=[],
+        disambiguations=[
+            {
+                "token": "t",
+                "question": "q",
+                "options": [],
+                "created_at": "2026-06-20T12:00:00.000Z",
+                "summary": "A note said x.",
+                "if_skipped": "The link stays.",
+                "choices": [choice],
+                "warning": {"kind": "numbers", "reason": "26 vs 27", "hard": True},
+                "group_size": 2,
+                "group_tokens": ["t", "u"],
+            }
+        ],
+        proposed_corrections=[],
+    )
+    item = r.model_dump()["disambiguations"][0]
+    assert item["choices"] == [choice]
+    assert item["warning"]["hard"] is True
+    assert item["group_tokens"] == ["t", "u"]
+    # Additive: none of the brief fields is required.
+    required = ReviewQueueResult.model_json_schema()["$defs"]["DisambiguationItem"][
+        "required"
+    ]
+    assert set(required) == {"token", "question", "options", "created_at"}

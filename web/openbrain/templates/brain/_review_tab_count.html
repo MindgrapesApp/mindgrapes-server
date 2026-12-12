@@ -1,0 +1,3 @@
+{# ABOUTME: One /review tab's pending-count tag, shown in the tab and re-sent out-of-band after an action (#143). #}
+{# ABOUTME: Expects s ({key, count}) and optional oob; the tag is hidden while the count is zero. #}
+<span id="review-tab-count-{{ s.key }}"{% if oob %} hx-swap-oob="true"{% endif %} class="tag is-rounded ml-2{% if not s.count %} is-hidden{% endif %}">{{ s.count }}</span>

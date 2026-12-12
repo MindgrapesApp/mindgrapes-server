@@ -11,7 +11,7 @@ from openbrain.brain.db import (
 )
 from openbrain.brain.embeddings import embed_query
 from openbrain.brain.services.reads import get_summary
-from openbrain.brain.services.reviews import LOW_IMPACT_MERGE_SQL
+from openbrain.brain.services.reviews import DEFERRED_MERGE_SQL
 
 # ---------------------------------------------------------------------------
 # hybrid_search
@@ -342,20 +342,23 @@ def recent_entities(window_days: int = 30) -> dict:
     return {"window_days": window_days, "entities": rows}
 
 
-# The merge_candidates count applies the same low-impact gate as the
-# review_queue loader so the badge always matches the visible list.
+# The merge_candidates count applies the same deferral gate (concept rule plus
+# husk pairs, #143 S4) as the review_queue loader so the badge always matches
+# the visible list.
 _PENDING_REVIEWS_SQL = f"""
     select
       (select count(*) from brain.merge_candidates mc
          join brain.entities ea on ea.id = mc.entity_a
          join brain.entities eb on eb.id = mc.entity_b
         where mc.status = 'pending'
-          and not ({LOW_IMPACT_MERGE_SQL}))::int as merge_candidates,
+          and not ({DEFERRED_MERGE_SQL}))::int as merge_candidates,
       (select count(*) from brain.claims c
-         join brain.claim_sources cs on cs.claim_id = c.id
         where c.polarity <> 'retracted'
-          and cs.support_kind = 'inferred'
-          and c.confidence < 0.6)::int as low_confidence_claims,
+          and c.confidence < 0.6
+          and exists (select 1 from brain.claim_sources cs
+                       where cs.claim_id = c.id
+                         and cs.support_kind = 'inferred'))::int
+        as low_confidence_claims,
       (select count(*) from brain.claims
         where superseded_by is not null
           and polarity <> 'retracted')::int as contradictions,

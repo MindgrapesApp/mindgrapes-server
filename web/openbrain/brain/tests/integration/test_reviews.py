@@ -127,8 +127,8 @@ def _scalar(sql, params):
 
 
 def test_review_queue_all_surfaces_pending_items():
-    a = _seed_entity()
-    b = _seed_entity()
+    a = _mentioned(_seed_entity())
+    b = _mentioned(_seed_entity())
     mc = _seed_merge_candidate(a, b)
 
     ent = _seed_entity()
@@ -156,8 +156,8 @@ def test_review_queue_all_surfaces_pending_items():
 
 
 def test_review_queue_scoped_skips_other_surfaces():
-    a = _seed_entity()
-    b = _seed_entity()
+    a = _mentioned(_seed_entity())
+    b = _mentioned(_seed_entity())
     mc = _seed_merge_candidate(a, b)
     q = review_queue("merge_candidates")
     assert mc in {r["id"] for r in q["merge_candidates"]}
@@ -202,7 +202,7 @@ def test_review_queue_concept_pair_with_two_mentions_visible():
 
 
 def test_review_queue_person_pair_not_deferred():
-    mc = _seed_merge_candidate(_seed_entity(), _seed_entity())
+    mc = _seed_merge_candidate(_mentioned(_seed_entity()), _mentioned(_seed_entity()))
     q = review_queue("merge_candidates")
     assert mc in {r["id"] for r in q["merge_candidates"]}
 
@@ -211,8 +211,177 @@ def test_pending_reviews_count_excludes_deferred():
     before = pending_reviews()["merge_candidates"]
     _seed_merge_candidate(_seed_concept(mentions=1), _seed_concept(mentions=1))
     assert pending_reviews()["merge_candidates"] == before
-    _seed_merge_candidate(_seed_entity(), _seed_entity())
+    _seed_merge_candidate(_mentioned(_seed_entity()), _mentioned(_seed_entity()))
     assert pending_reviews()["merge_candidates"] == before + 1
+
+
+# --- merge stakes order + husk deferral (#143 S4) -----------------------------
+
+
+def _mentioned(entity_id, mentions=1):
+    """Give an entity mentions so a pair built from it is not a husk (#143 S4)."""
+    for _ in range(mentions):
+        _seed_mention(_seed_experience(), entity_id, "m")
+    return entity_id
+
+
+def _merge_ids():
+    return [r["id"] for r in review_queue("merge_candidates")["merge_candidates"]]
+
+
+def test_merge_candidates_ordered_by_stakes_before_similarity():
+    # high: 3 + 1 notes, 1 claim = 5 at stake, low similarity.
+    a = _mentioned(_seed_entity(), 3)
+    b = _mentioned(_seed_entity())
+    _seed_claim(b)
+    high = _seed_merge_candidate(a, b, similarity=0.56)
+    # low: 1 + 1 notes, no claims = 2 at stake, high similarity.
+    low = _seed_merge_candidate(
+        _mentioned(_seed_entity()), _mentioned(_seed_entity()), similarity=0.95
+    )
+    ids = _merge_ids()
+    assert ids.index(high) < ids.index(low)
+
+
+def test_merge_candidates_equal_stakes_ordered_by_similarity():
+    lower = _seed_merge_candidate(
+        _mentioned(_seed_entity()), _mentioned(_seed_entity()), similarity=0.6
+    )
+    higher = _seed_merge_candidate(
+        _mentioned(_seed_entity()), _mentioned(_seed_entity()), similarity=0.8
+    )
+    ids = _merge_ids()
+    assert ids.index(higher) < ids.index(lower)
+
+
+def test_merge_candidates_claims_as_object_count_toward_stakes():
+    a = _mentioned(_seed_entity())
+    b = _mentioned(_seed_entity())
+    for _ in range(3):
+        _seed_claim(_seed_entity(), object_entity_id=b)
+    with_claims = _seed_merge_candidate(a, b, similarity=0.56)
+    plain = _seed_merge_candidate(
+        _mentioned(_seed_entity()), _mentioned(_seed_entity()), similarity=0.95
+    )
+    ids = _merge_ids()
+    assert ids.index(with_claims) < ids.index(plain)
+
+
+def test_merge_candidates_retracted_claims_do_not_count_toward_stakes():
+    a = _mentioned(_seed_entity())
+    b = _mentioned(_seed_entity())
+    for _ in range(3):
+        _seed_claim(b, polarity="retracted")
+    retracted = _seed_merge_candidate(a, b, similarity=0.6)
+    plain = _seed_merge_candidate(
+        _mentioned(_seed_entity()), _mentioned(_seed_entity()), similarity=0.8
+    )
+    ids = _merge_ids()
+    assert ids.index(plain) < ids.index(retracted)
+
+
+def test_review_queue_merge_rows_keep_mcp_shape():
+    _seed_merge_candidate(_mentioned(_seed_entity()), _mentioned(_seed_entity()))
+    rows = review_queue("merge_candidates")["merge_candidates"]
+    assert rows
+    for row in rows:
+        assert set(row) == {"id", "entity_a", "entity_b", "similarity", "created_at"}
+
+
+def test_husk_pair_deferred_and_excluded_from_pending_reviews():
+    before_q = review_queue("merge_candidates")
+    before_count = pending_reviews()["merge_candidates"]
+    husk = _seed_merge_candidate(_mentioned(_seed_entity(), 2), _seed_entity())
+    q = review_queue("merge_candidates")
+    assert husk not in {r["id"] for r in q["merge_candidates"]}
+    assert q["merge_candidates_deferred"] == before_q["merge_candidates_deferred"] + 1
+    assert pending_reviews()["merge_candidates"] == before_count
+
+
+def test_husk_with_only_retracted_claims_stays_deferred():
+    empty = _seed_entity()
+    _seed_claim(empty, polarity="retracted")
+    husk = _seed_merge_candidate(_mentioned(_seed_entity()), empty)
+    assert husk not in _merge_ids()
+
+
+def test_husk_pair_reappears_when_husk_gains_a_mention():
+    empty = _seed_entity()
+    husk = _seed_merge_candidate(_mentioned(_seed_entity()), empty)
+    before_count = pending_reviews()["merge_candidates"]
+    _mentioned(empty)
+    assert husk in _merge_ids()
+    assert pending_reviews()["merge_candidates"] == before_count + 1
+
+
+def test_husk_pair_reappears_when_husk_gains_a_claim_as_object():
+    empty = _seed_entity()
+    husk = _seed_merge_candidate(_mentioned(_seed_entity()), empty)
+    _seed_claim(_seed_entity(), object_entity_id=empty)
+    assert husk in _merge_ids()
+
+
+def test_husk_rule_counts_mentions_of_merged_children():
+    # The side is a live survivor whose only mention sits on an entity merged
+    # into it: the decision is about real notes, so it is not a husk.
+    survivor = _seed_entity()
+    child = _mentioned(_seed_entity())
+    _merge_into(child, survivor)
+    pair = _seed_merge_candidate(_mentioned(_seed_entity()), survivor)
+    assert pair in _merge_ids()
+
+
+def test_husk_rule_follows_a_merged_side_to_its_survivor():
+    # The side itself was merged elsewhere: count the survivor it points at.
+    survivor = _mentioned(_seed_entity())
+    tombstone = _seed_entity()
+    _merge_into(tombstone, survivor)
+    pair = _seed_merge_candidate(_mentioned(_seed_entity()), tombstone)
+    assert pair in _merge_ids()
+
+
+def test_attach_entity_names_adds_stakes_for_merge_cards():
+    a = _mentioned(_seed_entity(), 2)
+    b = _mentioned(_seed_entity())
+    shared = _seed_experience()
+    _seed_mention(shared, a, "a")
+    _seed_mention(shared, b, "b")
+    _seed_claim(a, object_entity_id=b)
+    _seed_claim(b)
+    _seed_claim(b, polarity="retracted")
+    mc = _seed_merge_candidate(a, b)
+    rows = attach_entity_names(
+        review_queue("merge_candidates")["merge_candidates"], "merge_candidates"
+    )
+    row = next(r for r in rows if r["id"] == mc)
+    # Distinct notes across both sides (the shared note once) and distinct live
+    # claims touching either side (the a->b claim once).
+    assert row["stakes_notes"] == 4
+    assert row["stakes_claims"] == 2
+
+
+def test_merge_page_rows_keep_the_loaders_stakes_without_a_second_query(
+    monkeypatch,
+):
+    a = _mentioned(_seed_entity(), 2)
+    b = _mentioned(_seed_entity())
+    _seed_claim(a, object_entity_id=b)
+    mc = _seed_merge_candidate(a, b)
+
+    def boom(ids):
+        raise AssertionError("stakes were computed a second time")
+
+    monkeypatch.setattr(reviews, "_merge_stakes", boom)
+    rows = attach_entity_names(
+        review_queue("merge_candidates", stakes=True)["merge_candidates"],
+        "merge_candidates",
+    )
+    row = next(r for r in rows if r["id"] == mc)
+    assert (row["stakes_notes"], row["stakes_claims"]) == (3, 1)
+    plain = next(
+        r for r in review_queue("merge_candidates")["merge_candidates"] if r["id"] == mc
+    )
+    assert "stakes_notes" not in plain and "stakes_claims" not in plain
 
 
 # --- propose / resolve_correction ---------------------------------------------
@@ -325,8 +494,8 @@ def test_resolve_correction_dispatch_failure_rolls_back_to_pending():
 
 
 def test_resolve_merge_candidate_confirm_merges_into_chosen_winner():
-    winner = _seed_entity(canonical_name="Keep Me")
-    loser = _seed_entity(canonical_name="Fold Me")
+    winner = _mentioned(_seed_entity(canonical_name="Keep Me"))
+    loser = _mentioned(_seed_entity(canonical_name="Fold Me"))
     mc = _seed_merge_candidate(winner, loser)
     before = pending_reviews()["merge_candidates"]
 
@@ -352,8 +521,8 @@ def test_resolve_merge_candidate_confirm_merges_into_chosen_winner():
 
 
 def test_resolve_merge_candidate_reject_keeps_entities_separate():
-    a = _seed_entity(canonical_name="Stay A")
-    b = _seed_entity(canonical_name="Stay B")
+    a = _mentioned(_seed_entity(canonical_name="Stay A"))
+    b = _mentioned(_seed_entity(canonical_name="Stay B"))
     mc = _seed_merge_candidate(a, b)
     before = pending_reviews()["merge_candidates"]
 
@@ -396,8 +565,8 @@ def test_resolve_merge_candidate_already_resolved_raises():
 
 
 def test_attach_entity_names_enriches_merge_candidates():
-    a = _seed_entity(kind="org", canonical_name="Acme")
-    b = _seed_entity(kind="org", canonical_name="Acme Inc")
+    a = _mentioned(_seed_entity(kind="org", canonical_name="Acme"))
+    b = _mentioned(_seed_entity(kind="org", canonical_name="Acme Inc"))
     _seed_merge_candidate(a, b)
     rows = review_queue("merge_candidates")["merge_candidates"]
     enriched = attach_entity_names(rows, "merge_candidates")
@@ -697,3 +866,278 @@ def test_resolve_disambiguation_already_resolved_raises():
     resolve_disambiguation(d["token"], "A")
     with pytest.raises(ValueError, match="already"):
         resolve_disambiguation(d["token"], "B")
+
+
+# --- S1 (#143): experience corrections apply; refusals are typed --------------
+
+
+def _proposal_status(pid):
+    return _scalar(
+        "select status from brain.proposed_corrections where id=%s::uuid", [pid]
+    )
+
+
+def _deleted(eid):
+    return _scalar(
+        "select deleted_at is not null from brain.experiences where id=%s::uuid",
+        [eid],
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"action": "delete", "note": "duplicate of a later note"},
+        {"action": "retract", "fix": "the right fact lives elsewhere"},
+    ],
+)
+def test_resolve_correction_experience_delete_or_retract_soft_deletes(change):
+    owner = f"itest-owner-{_new_id()[:8]}"
+    exp = _seed_experience(owner=owner)
+    ent = _seed_entity()
+    sole = _seed_claim(ent)
+    _seed_claim_source(sole, exp)
+    pid = propose_correction("experience", exp, change, reason="wrong note")["id"]
+
+    res = resolve_correction(pid, "apply", viewer=owner, created_by="ui-session:42")
+
+    assert res["dispatched_tool"] == "soft_delete_experience"
+    assert res["result"]["retracted_claim_ids"] == [sole]
+    assert _deleted(exp) is True
+    assert _proposal_status(pid) == "applied"
+    assert (
+        _scalar("select polarity::text from brain.claims where id=%s::uuid", [sole])
+        == "retracted"
+    )
+    with connection.cursor() as cur:
+        cur.execute(
+            "select target_kind::text, created_by, reason from brain.correction_events "
+            "where target_id = %s::uuid",
+            [exp],
+        )
+        events = cur.fetchall()
+    assert len(events) == 1
+    assert events[0][0] == "experience"
+    assert events[0][1] == "ui-session:42"
+    assert events[0][2] == "wrong note"
+
+
+def test_resolve_correction_experience_delete_not_owner_refuses_and_stays_pending():
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    exp = _seed_experience(owner="itest-someone-else", visibility="shared")
+    pid = propose_correction("experience", exp, {"action": "delete"})["id"]
+
+    with pytest.raises(ReviewActionRefused):
+        resolve_correction(pid, "apply", viewer="itest-not-the-owner")
+
+    assert _proposal_status(pid) == "pending"
+    assert _deleted(exp) is False
+
+
+def test_resolve_correction_experience_delete_missing_refuses():
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    pid = propose_correction("experience", _new_id(), {"action": "delete"})["id"]
+    with pytest.raises(ReviewActionRefused):
+        resolve_correction(pid, "apply", viewer="itest-owner")
+    assert _proposal_status(pid) == "pending"
+
+
+def test_resolve_correction_unknown_action_refuses_and_stays_pending():
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    ent = _seed_entity()
+    pid = propose_correction("entity", ent, {"action": "frobnicate"})["id"]
+    with pytest.raises(ReviewActionRefused, match="unknown action"):
+        resolve_correction(pid, "apply")
+    assert _proposal_status(pid) == "pending"
+
+
+def test_resolve_correction_already_resolved_is_not_a_refusal():
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    ent = _seed_entity()
+    pid = propose_correction(
+        "entity", ent, {"action": "rename", "new_canonical_name": "X"}
+    )["id"]
+    resolve_correction(pid, "reject")
+    with pytest.raises(ValueError, match="already") as info:
+        resolve_correction(pid, "apply")
+    assert not isinstance(info.value, ReviewActionRefused)
+
+
+def test_resolve_merge_candidate_kind_mismatch_refuses_and_stays_pending():
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    a = _seed_entity(kind="person")
+    b = _seed_entity(kind="org")
+    mc = _seed_merge_candidate(a, b)
+    with pytest.raises(ReviewActionRefused, match="kind mismatch"):
+        resolve_merge_candidate(mc, "confirm", winner_id=a)
+    assert (
+        _scalar("select status from brain.merge_candidates where id=%s::uuid", [mc])
+        == "pending"
+    )
+
+
+def test_resolve_merge_candidate_bad_winner_refuses():
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    a = _seed_entity()
+    b = _seed_entity()
+    mc = _seed_merge_candidate(a, b)
+    with pytest.raises(ReviewActionRefused, match="winner_id"):
+        resolve_merge_candidate(mc, "confirm", winner_id=_seed_entity())
+
+
+def test_resolve_disambiguation_unmatched_choice_refuses_and_stays_pending():
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    d = request_disambiguation("Which?", [{"label": "A"}, {"label": "B"}])
+    with pytest.raises(ReviewActionRefused, match="did not match"):
+        resolve_disambiguation(d["token"], "C")
+    assert (
+        _scalar(
+            "select status from brain.disambiguations where token=%s::uuid",
+            [d["token"]],
+        )
+        == "pending"
+    )
+
+
+# --- structured refusals and already-done repairs (#143 review fixes) ---------
+
+
+def test_unknown_action_refusal_carries_a_code_and_the_action():
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    pid = propose_correction("entity", _seed_entity(), {"action": "frobnicate"})["id"]
+    with pytest.raises(ReviewActionRefused) as info:
+        resolve_correction(pid, "apply")
+    assert info.value.code == "unknown_action"
+    assert info.value.fields == {"action": "frobnicate"}
+
+
+def test_merge_refusal_on_a_merged_side_carries_the_entity_merged_code():
+    from openbrain.brain.exceptions import ReviewActionRefused
+    from openbrain.brain.services.entities import merge_entities
+
+    a, b, elsewhere = _seed_entity(), _seed_entity(), _seed_entity()
+    mc = _seed_merge_candidate(a, b)
+    merge_entities(a, elsewhere)
+    with pytest.raises(ReviewActionRefused) as info:
+        resolve_merge_candidate(mc, "confirm", winner_id=b)
+    assert info.value.code == "entity_merged"
+
+
+def test_note_not_found_refusal_carries_a_code():
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    pid = propose_correction("experience", _new_id(), {"action": "delete"})["id"]
+    with pytest.raises(ReviewActionRefused) as info:
+        resolve_correction(pid, "apply", viewer="itest-owner")
+    assert info.value.code == "note_not_found"
+
+
+def test_apply_retract_on_a_claim_retracted_since_counts_as_applied():
+    from openbrain.brain.services.entities import retract_claim
+
+    claim = _seed_claim(_seed_entity())
+    pid = propose_correction("claim", claim, {"action": "retract"})["id"]
+    retract_claim(claim, "retracted elsewhere first")
+
+    res = resolve_correction(pid, "apply")
+
+    assert res["status"] == "applied"
+    assert res["result"]["already_done"] is True
+    assert _proposal_status(pid) == "applied"
+    assert (
+        _scalar(
+            "select count(*) from brain.correction_events where target_id=%s::uuid",
+            [claim],
+        )
+        == 1
+    )
+
+
+def test_apply_repoint_with_nothing_left_to_move_is_refused_without_a_husk():
+    from openbrain.brain.services.entities import split_entity
+
+    src = _seed_entity(kind="person", canonical_name="Karen already")
+    exp = _seed_experience()
+    _seed_mention(exp, src, "Karen already")
+    pid = propose_correction(
+        "experience",
+        exp,
+        {
+            "action": "repoint_participant",
+            "source_entity_id": src,
+            "into": {"canonical_name": "Karen already B"},
+        },
+    )["id"]
+    split_entity(src, [exp], {"canonical_name": "Karen already C"})
+
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    with pytest.raises(ReviewActionRefused) as info:
+        resolve_correction(pid, "apply")
+
+    assert info.value.code == "nothing_to_move"
+    assert _proposal_status(pid) == "pending"
+    assert (
+        _scalar(
+            "select count(*) from brain.entities where canonical_name = %s",
+            ["Karen already B"],
+        )
+        == 0
+    )
+
+
+def test_apply_repoint_whose_source_never_matched_is_refused_not_applied():
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    exp = _seed_experience()
+    pid = propose_correction(
+        "experience",
+        exp,
+        {
+            "action": "repoint_participant",
+            "source_entity_id": _new_id(),
+            "into": {"canonical_name": "Never matched B"},
+        },
+    )["id"]
+
+    with pytest.raises(ReviewActionRefused) as info:
+        resolve_correction(pid, "apply")
+
+    assert info.value.code == "nothing_to_move"
+    assert _proposal_status(pid) == "pending"
+    assert (
+        _scalar(
+            "select count(*) from brain.entities where canonical_name = %s",
+            ["Never matched B"],
+        )
+        == 0
+    )
+
+
+def test_merge_page_shows_stakes_from_the_loader_without_a_second_query(
+    client, monkeypatch
+):
+    from django.contrib.auth import get_user_model
+
+    user = get_user_model().objects.create_superuser(email="op-stakes@example.com")
+    client.force_login(user)
+    a = _mentioned(_seed_entity(), 2)
+    b = _mentioned(_seed_entity())
+    mc = _seed_merge_candidate(a, b)
+
+    def boom(ids):
+        raise AssertionError("stakes were computed a second time")
+
+    monkeypatch.setattr(reviews, "_merge_stakes", boom)
+    resp = client.get("/review?surface=merge_candidates")
+
+    assert resp.status_code == 200
+    assert f"review-item-{mc}" in resp.content.decode()

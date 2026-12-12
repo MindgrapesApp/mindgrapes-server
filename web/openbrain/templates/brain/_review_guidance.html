@@ -1,0 +1,10 @@
+{# ABOUTME: Small grey lines under a review card: what each button does, and what skipping does (#143 S2). #}
+{# ABOUTME: Expects item.guidance from reviews.attach_review_guidance; renders nothing without it. #}
+{% if item.guidance %}
+  <div class="is-size-7 has-text-grey mt-1" data-testid="review-guidance">
+    {% for a in item.guidance.actions %}
+      <p data-testid="review-effect" data-kind="{{ a.kind }}"><strong class="has-text-grey">{{ a.label }}:</strong> {{ a.effect }}</p>
+    {% endfor %}
+    <p data-testid="review-if-skipped" data-kind="{{ item.guidance.skip_kind }}"><strong class="has-text-grey">If you skip this:</strong> {{ item.guidance.if_skipped }}</p>
+  </div>
+{% endif %}

@@ -20,6 +20,7 @@ from openbrain.brain.db import (
     to_vector_literal,
 )
 from openbrain.brain.embeddings import embed_query
+from openbrain.brain.exceptions import EntityMerged, ReviewActionRefused
 from openbrain.brain.services.name_matching import recommend_action
 
 EntityKind = ("person", "org", "event", "place", "concept", "animal")
@@ -86,9 +87,11 @@ def merge_entities_on_cursor(
         raise ValueError(f"merge_entities: loser_id {loser_id} not found")
     loser = loser_rows[0]
     if loser["merged_into"]:
-        raise ValueError(
+        raise EntityMerged(
             f"merge_entities: loser_id {loser_id} is already merged into "
-            f"{loser['merged_into']}"
+            f"{loser['merged_into']}",
+            entity_id=loser_id,
+            merged_into=loser["merged_into"],
         )
 
     cursor.execute(_ENTITY_FOR_UPDATE_SQL, [winner_id])
@@ -97,9 +100,11 @@ def merge_entities_on_cursor(
         raise ValueError(f"merge_entities: winner_id {winner_id} not found")
     winner = winner_rows[0]
     if winner["merged_into"]:
-        raise ValueError(
+        raise EntityMerged(
             f"merge_entities: winner_id {winner_id} is itself merged into "
-            f"{winner['merged_into']}"
+            f"{winner['merged_into']}",
+            entity_id=winner_id,
+            merged_into=winner["merged_into"],
         )
     if loser["kind"] != winner["kind"]:
         raise ValueError(
@@ -321,6 +326,62 @@ def retract_claim(
     }
 
 
+CONFIRMED_CONFIDENCE = 0.9
+
+
+def confirm_claim(
+    claim_id: str,
+    reason: str,
+    *,
+    created_by: str,
+) -> dict:
+    """A person vouches for a claim: raise its confidence to CONFIRMED_CONFIDENCE.
+
+    Lifts an inferred claim out of the low-confidence review queue (#143). The
+    claim's support_kind is untouched. A retracted or missing claim is refused
+    (ReviewActionRefused); one already at the confirmed confidence raises a plain
+    ValueError, which /review reads as already handled.
+    """
+    with transaction.atomic(), brain_cursor() as cursor:
+        cursor.execute(
+            "select id::text, polarity::text as polarity, confidence "
+            "from brain.claims where id = %s::uuid for update",
+            [claim_id],
+        )
+        rows = dictfetchall(cursor)
+        if not rows:
+            raise ReviewActionRefused("this claim no longer exists", code="claim_gone")
+        c = rows[0]
+        if c["polarity"] == "retracted":
+            raise ReviewActionRefused(
+                "this claim was retracted", code="claim_retracted"
+            )
+        before = float(c["confidence"])
+        if before >= CONFIRMED_CONFIDENCE:
+            raise ValueError(f"confirm_claim: claim {claim_id} is already confirmed")
+
+        cursor.execute(
+            "update brain.claims set confidence = %s where id = %s::uuid",
+            [CONFIRMED_CONFIDENCE, c["id"]],
+        )
+        correction_id = record_correction(
+            cursor,
+            target_kind="claim",
+            target_id=c["id"],
+            before={"confidence": before},
+            after={"confidence": CONFIRMED_CONFIDENCE},
+            reason=reason,
+            created_by=created_by,
+        )
+
+    return {
+        "claim_id": c["id"],
+        "prior_confidence": before,
+        "confidence": CONFIRMED_CONFIDENCE,
+        "correction_event_id": correction_id,
+    }
+
+
 def _repoint_entity_references(
     cursor,
     *,
@@ -447,9 +508,11 @@ def split_entity(
             # A merged-away entity has no live references — reads chase the
             # pointer to its winner — so splitting one would move rows the winner
             # is assumed to own. Unmerge it first, then split the winner.
-            raise ValueError(
+            raise EntityMerged(
                 f"split_entity: source_entity_id {source_entity_id} is merged into "
-                f"{source['merged_into']}; unmerge it first"
+                f"{source['merged_into']}; unmerge it first",
+                entity_id=source_entity_id,
+                merged_into=source["merged_into"],
             )
 
         normalized = normalize_split_into(into, source["kind"])
@@ -467,9 +530,11 @@ def split_entity(
                     f"split_entity: into.entity_id {normalized['entity_id']} not found"
                 )
             if tgt_rows[0]["merged_into"]:
-                raise ValueError(
+                raise EntityMerged(
                     f"split_entity: into.entity_id {normalized['entity_id']} is itself "
-                    f"merged into {tgt_rows[0]['merged_into']}"
+                    f"merged into {tgt_rows[0]['merged_into']}",
+                    entity_id=normalized["entity_id"],
+                    merged_into=tgt_rows[0]["merged_into"],
                 )
             target_id = normalized["entity_id"]
         else:
@@ -597,6 +662,7 @@ def split_mention(
     *,
     reason: str | None = None,
     created_by: str = "mcp:split_mention",
+    allow_merged_source: bool = False,
 ) -> dict:
     """Split one over-collapsed mention off an entity by repointing a single binding.
 
@@ -606,6 +672,12 @@ def split_mention(
     co-mention of the same source in that experience untouched. That granularity is
     what a rejected provisional participant bind (#8) needs — the reviewer unbinds
     one guess, not the whole entity in that capture.
+
+    allow_merged_source lets a rejected guess move its mention off a merged-away
+    entity (#143): a soft merge leaves mentions on the loser, so that is where
+    the guessed mention still lives. Moving it off creates no reference to the
+    tombstone, and a later unmerge simply no longer carries it. Default False
+    keeps the "unmerge it first" refusal for every other caller.
     """
     with transaction.atomic(), brain_cursor() as cursor:
         cursor.execute(
@@ -619,10 +691,12 @@ def split_mention(
                 f"split_mention: source_entity_id {source_entity_id} not found"
             )
         source = src_rows[0]
-        if source["merged_into"]:
-            raise ValueError(
+        if source["merged_into"] and not allow_merged_source:
+            raise EntityMerged(
                 f"split_mention: source_entity_id {source_entity_id} is merged into "
-                f"{source['merged_into']}; unmerge it first"
+                f"{source['merged_into']}; unmerge it first",
+                entity_id=source_entity_id,
+                merged_into=source["merged_into"],
             )
 
         normalized = normalize_split_into(into, source["kind"])
@@ -640,9 +714,11 @@ def split_mention(
                     f"split_mention: into.entity_id {normalized['entity_id']} not found"
                 )
             if tgt_rows[0]["merged_into"]:
-                raise ValueError(
+                raise EntityMerged(
                     f"split_mention: into.entity_id {normalized['entity_id']} is itself "
-                    f"merged into {tgt_rows[0]['merged_into']}"
+                    f"merged into {tgt_rows[0]['merged_into']}",
+                    entity_id=normalized["entity_id"],
+                    merged_into=tgt_rows[0]["merged_into"],
                 )
             target_id = normalized["entity_id"]
         else:
@@ -762,6 +838,7 @@ def split_claims(
     *,
     reason: str | None = None,
     created_by: str = "mcp:split_claims",
+    allow_merged_source: bool = False,
 ) -> dict:
     """Split one experience's claims off an entity the claim pass guessed wrong.
 
@@ -769,7 +846,8 @@ def split_claims(
     provisional PARTICIPANT (which owns a mention), this unbinds a rejected
     provisional CLAIM bind (which owns claims and no mention, #73). The claims
     written from ``experience_id`` move onto a fresh or existing target; claims
-    from every other experience stay with the source.
+    from every other experience stay with the source. allow_merged_source works
+    as in split_mention: the claims of a merged-away guess still sit on it.
     """
     with transaction.atomic(), brain_cursor() as cursor:
         cursor.execute(
@@ -783,10 +861,12 @@ def split_claims(
                 f"split_claims: source_entity_id {source_entity_id} not found"
             )
         source = src_rows[0]
-        if source["merged_into"]:
-            raise ValueError(
+        if source["merged_into"] and not allow_merged_source:
+            raise EntityMerged(
                 f"split_claims: source_entity_id {source_entity_id} is merged into "
-                f"{source['merged_into']}; unmerge it first"
+                f"{source['merged_into']}; unmerge it first",
+                entity_id=source_entity_id,
+                merged_into=source["merged_into"],
             )
 
         normalized = normalize_split_into(into, source["kind"])
@@ -804,9 +884,11 @@ def split_claims(
                     f"split_claims: into.entity_id {normalized['entity_id']} not found"
                 )
             if tgt_rows[0]["merged_into"]:
-                raise ValueError(
+                raise EntityMerged(
                     f"split_claims: into.entity_id {normalized['entity_id']} is itself "
-                    f"merged into {tgt_rows[0]['merged_into']}"
+                    f"merged into {tgt_rows[0]['merged_into']}",
+                    entity_id=normalized["entity_id"],
+                    merged_into=tgt_rows[0]["merged_into"],
                 )
             target_id = normalized["entity_id"]
         else:

@@ -1,0 +1,96 @@
+{# ABOUTME: The provisional-bind checklist on /review (#143 S3): one row per guess group, hard-flagged rows pre-marked. #}
+{# ABOUTME: One form posts the shown and marked tokens to /review/disambiguations/bulk and swaps this block. #}
+{% comment %}Expects checklist (reviews.bind_checklist) and, after a bulk submit,
+   bulk (outcome counts) and issues (rows that did not fully apply). Each row
+   carries its tokens twice: a hidden "shown" input (always sent) and the
+   "reject" checkbox (sent when marked), so the server only ever acts on tokens
+   the page listed. The counter, confirm text and j/k/x/Enter keys live in
+   review.html's script; counts are guesses (each row's data-count), not rows.{% endcomment %}
+<div id="guess-checklist" data-testid="guess-checklist" class="mb-5">
+  {% if bulk %}
+    <div class="notification is-light {% if bulk.failed %}is-warning{% else %}is-success{% endif %}"
+         role="status" tabindex="-1" data-testid="bulk-summary"
+         data-confirmed="{{ bulk.confirmed }}" data-rejected="{{ bulk.rejected }}"
+         data-refused="{{ bulk.refused }}" data-already-handled="{{ bulk.already_handled }}">
+      Confirmed {{ bulk.confirmed }}, rejected {{ bulk.rejected }}{% if bulk.refused %}, {{ bulk.refused }} could not be applied{% endif %}{% if bulk.already_handled %}, {{ bulk.already_handled }} already handled elsewhere{% endif %}.
+      {% if issues %}
+        <ul class="mt-2">
+          {% for issue in issues %}
+            <li data-testid="bulk-issue" data-kind="{{ issue.kind }}" data-code="{{ issue.code|default_if_none:"" }}">
+              "{{ issue.surface|default:"(unnamed)" }}"{% if issue.count > 1 %} ({{ issue.count }}){% endif %}:
+              {% if issue.kind == "refused" %}could not be applied. {{ issue.reason }}. It is still in the list.{% else %}already handled elsewhere, nothing to do.{% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+    </div>
+  {% endif %}
+
+  {% if checklist.groups %}
+    <form data-guess-form
+          hx-post="/review/disambiguations/bulk" hx-target="#guess-checklist" hx-swap="outerHTML">
+      {% csrf_token %}
+      <input type="hidden" name="q" value="{{ checklist.query }}">
+      <h2 class="title is-6 mb-1">Guessed links</h2>
+      <p class="is-size-7 has-text-grey" data-testid="guess-showing">
+        Showing {{ checklist.shown }} of {{ checklist.total_groups }} group{{ checklist.total_groups|pluralize }}
+        ({{ checklist.total_guesses }} guess{{ checklist.total_guesses|pluralize:"es" }}){% if checklist.query %}
+        matching "{{ checklist.query }}" (<a href="/review?surface=disambiguations">show all</a>){% endif %}.
+        Tick the ones that are wrong. Submitting rejects the ticked rows and confirms the rest on this page.
+      </p>
+      <p class="is-size-7 has-text-grey" data-testid="guess-if-left">{{ checklist_if_left }}</p>
+      <p class="is-size-7 has-text-grey mb-2" data-testid="guess-keys-hint">
+        Keys, once a checkbox has focus: <kbd>j</kbd> and <kbd>k</kbd> move, <kbd>x</kbd> ticks or unticks, <kbd>Enter</kbd> submits.
+      </p>
+      <ul class="guess-rows">
+        {% for g in checklist.groups %}
+          <li class="guess-row" id="review-item-{{ g.tokens.0 }}" data-testid="guess-row"
+              data-count="{{ g.count }}"{% if g.flag %} data-flag-kind="{{ g.flag.kind }}"{% endif %}>
+            <input type="hidden" name="shown" value="{{ g.tokens|join:',' }}">
+            <label class="checkbox guess-label">
+              <input type="checkbox" name="reject" value="{{ g.tokens|join:',' }}" data-testid="guess-mark"{% if g.marked %} checked{% endif %}{% if g.flag or g.error %} aria-describedby="{% if g.flag %}guess-flag-{{ g.tokens.0 }}{% endif %}{% if g.flag and g.error %} {% endif %}{% if g.error %}guess-error-{{ g.tokens.0 }}{% endif %}"{% endif %}>
+              <span class="is-sr-only">Wrong:</span>
+              <span>"{{ g.surface }}"</span>
+              <span class="has-text-grey" aria-hidden="true">→</span><span class="is-sr-only">guessed as</span>
+              <strong>{{ g.guessed_name|default:"(unknown)" }}</strong>
+            </label>
+            <span class="tag is-light is-small">{{ g.entity_kind }}</span>
+            {% if g.count > 1 %}<span class="tag is-info is-light is-small"><span data-testid="guess-count" aria-hidden="true">×{{ g.count }}</span><span class="is-sr-only">{{ g.count }} notes</span></span>{% endif %}
+            {% if g.flag %}
+              {% if g.flag.hard %}
+                <p class="is-size-7 has-text-warning-dark has-text-weight-semibold guess-flag" id="guess-flag-{{ g.tokens.0 }}" data-testid="guess-flag" data-kind="{{ g.flag.kind }}" data-hard="true">Looks wrong: {{ g.flag.reason }}</p>
+              {% else %}
+                <p class="is-size-7 has-text-grey guess-flag" id="guess-flag-{{ g.tokens.0 }}" data-testid="guess-flag" data-kind="{{ g.flag.kind }}" data-hard="false">Worth a look: {{ g.flag.reason }}</p>
+              {% endif %}
+            {% endif %}
+            {% if g.error %}
+              <p class="is-size-7 has-text-danger" role="alert" id="guess-error-{{ g.tokens.0 }}" data-testid="guess-error">Could not apply this. {{ g.error }}.</p>
+            {% endif %}
+            <details class="is-size-7 guess-details">
+              <summary class="has-text-grey">Source note{{ g.excerpts|length|pluralize }} and what ticking does</summary>
+              {% for ex in g.excerpts %}
+                <blockquote class="my-1" data-testid="guess-excerpt"><a href="/experience/{{ ex.id }}">{{ ex.excerpt|truncatechars:280 }}</a></blockquote>
+              {% empty %}
+                <p class="has-text-grey">No source note you can read.</p>
+              {% endfor %}
+              {% if g.checklist_guidance %}
+                <div class="has-text-grey mt-1">
+                  <p data-testid="guess-effect" data-kind="ticked">{{ g.checklist_guidance.ticked }}</p>
+                  <p data-testid="guess-effect" data-kind="unticked">{{ g.checklist_guidance.unticked }}</p>
+                </div>
+              {% endif %}
+            </details>
+          </li>
+        {% endfor %}
+      </ul>
+      <p class="help is-danger mt-3 is-hidden" role="alert" tabindex="-1" data-testid="guess-submit-error"></p>
+      <button type="submit" class="button is-link mt-3" data-testid="guess-submit"
+              style="white-space: normal; height: auto; max-width: 100%;">
+        {# One span: .button is a flex box and would drop the spaces between bare text and inline children. #}
+        <span>Reject <span data-testid="reject-count">{{ checklist.marked }}</span> <span data-testid="reject-noun">guess{{ checklist.marked|pluralize:"es" }}</span>, confirm <span data-testid="confirm-count">{{ checklist.others }}</span></span>
+      </button>
+    </form>
+  {% elif bulk or checklist.query %}
+    <p class="has-text-grey">No guessed links left{% if checklist.query %} matching "{{ checklist.query }}" (<a href="/review?surface=disambiguations">show all</a>){% endif %}.</p>
+  {% endif %}
+</div>
