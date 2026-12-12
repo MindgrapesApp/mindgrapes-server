@@ -28,6 +28,12 @@ CODE = [
     "sales.match_orders function",
     "com.acme.sdk.core",
     "unit_test_for_setPrice",
+    ".env",
+    ".env.local",
+    ".env.acme-dev",
+    ".env.acme-prod",
+    "config/.env.prod",
+    "billing_view.py line 131",
 ]
 
 NOT_CODE = [
@@ -51,6 +57,8 @@ NOT_CODE = [
     "deploy.md",
     "docs/deploy.md",
     "BILLING_DESIGN.md",
+    "Envoy proxy",
+    "environment.md",
     "docker-compose.yml",
     "light.kitchen_overhead",
     "switch.office_fan",

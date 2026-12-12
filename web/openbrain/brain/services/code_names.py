@@ -10,6 +10,8 @@ _CALL = re.compile(r"[A-Za-z_][\w.]*\((?:\)|\.\.\.\)|\w+=)")
 _UPPER_SNAKE = re.compile(r"(?<![\w@])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![\w.])")
 _SNAKE = re.compile(r"(?<![\w@.-])[a-z][a-z0-9]*(?:_[A-Za-z0-9]+)+(?![\w.])")
 _EMAIL = re.compile(r"\S+@\S+")
+# Dotenv files (.env, .env.local, .env.acme-prod) hold config and secrets, not memories.
+_DOTENV = re.compile(r"(?<![\w.])\.env(?:\.[\w-]+)*(?![\w.])")
 # Capitalised .js names are frameworks and libraries (Node.js, D3.js), not files.
 _JS_PRODUCT = re.compile(r"(?<![\w.])[A-Z][\w]*\.js(?![\w.])")
 _LOWER_CAMEL = re.compile(r"(?<![\w@./-])[a-z]{2,}[A-Z][a-z]\w*(?!\w)")
@@ -50,13 +52,16 @@ def _dotted_is_code(chain: str) -> bool:
 
 def looks_like_source_code(name: str) -> bool:
     """True when ``name`` carries a source-code identifier: a code file, a call, a
-    snake_case / UPPER_SNAKE / lowerCamel name, or a dotted member access. Product
+    snake_case / UPPER_SNAKE / lowerCamel name, a dotenv file, or a dotted member
+    access. Product
     names ("Acme iOS", "Node.js"), domains, email addresses, documents and media
     files, and Home Assistant device ids are not code."""
     if not name:
         return False
     name = _JS_PRODUCT.sub(" ", _EMAIL.sub(" ", name))
     if _FILE.search(name) or _CALL.search(name) or _LOWER_CAMEL.search(name):
+        return True
+    if _DOTENV.search(name):
         return True
     for rule in (_UPPER_SNAKE, _SNAKE):
         if any(_snake_has_words(m.group()) for m in rule.finditer(name)):
