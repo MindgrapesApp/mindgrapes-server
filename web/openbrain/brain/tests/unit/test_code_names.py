@@ -1,0 +1,76 @@
+# ABOUTME: Unit tests for looks_like_source_code, the rule that keeps code identifiers out of memory (#146).
+# ABOUTME: Names are made up; positives are code-shaped, negatives are products, domains, devices and plain words.
+import pytest
+
+from openbrain.brain.services.code_names import looks_like_source_code
+
+CODE = [
+    "invoice_parser.py",
+    "invoice_parser.py line 40",
+    "src/billing/views.py",
+    "useCart.ts:88",
+    "AppDelegate.mm",
+    "compute_totals()",
+    "render_page() function",
+    "Order.objects.get(pk=...)",
+    "fetchQuote()",
+    "TAX_RATE_TABLE",
+    "parser.py TAX_RATE_TABLE",
+    "cart_item_count",
+    "null tenant_id value",
+    "POST /orders/apply_coupon",
+    "billingQueue",
+    "normalizeSku helper",
+    "Order.unitPrice",
+    "InvoiceFormatter.formatTotals",
+    "window.locationHash",
+    "app.orders table",
+    "sales.match_orders function",
+    "com.acme.sdk.core",
+    "unit_test_for_setPrice",
+]
+
+NOT_CODE = [
+    "iOS 26",
+    "macOS",
+    "watchOS app",
+    "iPhone",
+    "Acme iOS",
+    "AcmeDx decision meeting",
+    "BigCorp",
+    "eBay",
+    "GL.iNet router",
+    "acme.com",
+    "app.acme.com",
+    "shop.acme.co.uk",
+    "Claude.ai",
+    "openbrain-mcp.example.ts.net",
+    "git@gitlab.com",
+    "@acme_dev scope",
+    "@acme_dev/cli",
+    "deploy.md",
+    "docs/deploy.md",
+    "BILLING_DESIGN.md",
+    "docker-compose.yml",
+    "light.kitchen_overhead",
+    "switch.office_fan",
+    "scene.movie_night",
+    "automation.water_leak_alarm",
+    "SDK v203",
+    "release 4.4.1.1",
+    "Ada Lovelace",
+    "market selection",
+    "PR #635",
+    "2026-04-08",
+    "",
+]
+
+
+@pytest.mark.parametrize("name", CODE)
+def test_code_shaped_names_are_code(name):
+    assert looks_like_source_code(name) is True
+
+
+@pytest.mark.parametrize("name", NOT_CODE)
+def test_products_domains_devices_and_words_are_not_code(name):
+    assert looks_like_source_code(name) is False

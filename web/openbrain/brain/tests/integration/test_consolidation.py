@@ -333,6 +333,52 @@ class TestHandleNotification:
             )
             assert cur.fetchall() == [("works_at",)]
 
+    def test_code_identifier_claim_creates_no_entity(self):
+        # #146: a claim about a code identifier is dropped; the plain claim survives.
+        claims = {
+            "claims": [
+                {
+                    "subject": "Jim",
+                    "subject_kind": "person",
+                    "predicate": "other",
+                    "predicate_detail": "fixed",
+                    "object": "invoice_parser_zq.py",
+                    "object_kind": "concept",
+                    "support_kind": "verbatim",
+                    "confidence": 0.9,
+                },
+                {
+                    "subject": "Jim",
+                    "subject_kind": "person",
+                    "predicate": "works_at",
+                    "predicate_detail": None,
+                    "object": "Acme",
+                    "object_kind": "org",
+                    "support_kind": "verbatim",
+                    "confidence": 0.9,
+                },
+            ]
+        }
+        eid = _seed_inprogress(content="Jim fixed invoice_parser_zq.py at Acme.")
+
+        outcome = handle_notification(eid, extract=lambda **_k: claims)
+
+        assert outcome["claims_inserted"] == 1
+        assert outcome["claims_skipped_code"] == 1
+        with connection.cursor() as cur:
+            cur.execute(
+                "select count(*) from brain.entities "
+                "where canonical_name = 'invoice_parser_zq.py'"
+            )
+            assert cur.fetchone()[0] == 0
+            cur.execute(
+                "select count(*) from brain.claims c "
+                "join brain.claim_sources cs on cs.claim_id = c.id "
+                "where cs.experience_id = %s::uuid and c.object_literal is not null",
+                [eid],
+            )
+            assert cur.fetchone()[0] == 0
+
     def test_skips_when_not_in_progress(self):
         # A bare 'pending' row was never claimed by the cron proc.
         eid = str(uuid.uuid4())
