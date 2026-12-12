@@ -476,6 +476,23 @@ def test_server_advertises_instructions():
         assert token in instructions
 
 
+def test_server_instructions_do_not_ask_for_proactive_or_identifier_captures():
+    # Junk entities came from clients told to "capture proactively" with no
+    # scope rule; every proper noun becomes an entity, so code names must not
+    # be captured at all.
+    server = build_server()
+
+    async def go():
+        async with Client(server) as c:
+            return c.initialize_result.instructions
+
+    instructions = _run(go())
+    assert "proactively" not in instructions
+    assert "needs_disambiguation" in instructions
+    for forbidden in ("file names", "functions", "env vars", "line numbers"):
+        assert forbidden in instructions
+
+
 def test_all_tools_and_resources_registered():
     server = build_server()
 

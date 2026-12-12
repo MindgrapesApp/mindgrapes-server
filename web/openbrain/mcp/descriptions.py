@@ -9,7 +9,7 @@ Reading — pick the tool by intent:
 - list_thoughts: deterministic metadata scans (type / topic / person / last-N-days).
 Before reporting "nothing found", broaden the query or try another read.
 
-Writing — capture proactively. Use capture_thought for decisions, findings, identity context, and outcomes worth remembering, written as standalone self-identifying statements. For named people, just pass structured participants — capture_thought resolves each name server-side (reuse / provisional-bind / create) and only asks you to disambiguate when it returns a needs_disambiguation block. A pre-call to resolve_entity is optional, for when you want the recommendation before capturing.
+Writing — capture only what another project, with another AI, would want back: decisions with their reasons, measurements, people and relationship facts, durable outcomes. One idea per capture, two to four plain sentences. Every proper noun becomes an entity, so name products, people, orgs and techniques, but never file names, paths, functions, env vars, line numbers or ticket ids. Describe those instead. Session logs and debugging notes belong in the repo, not here. For named people, just pass structured participants — capture_thought resolves each name server-side (reuse / provisional-bind / create) and only asks you to disambiguate when it returns a needs_disambiguation block. A pre-call to resolve_entity is optional, for when you want the recommendation before capturing.
 
 Maintenance — periodically drain review_queue so merges, low-confidence claims, and disambiguations don't accumulate.
 
