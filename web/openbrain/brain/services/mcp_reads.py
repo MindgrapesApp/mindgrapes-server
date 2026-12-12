@@ -11,7 +11,11 @@ from openbrain.brain.db import (
 )
 from openbrain.brain.embeddings import embed_query
 from openbrain.brain.services.reads import get_summary
-from openbrain.brain.services.reviews import DEFERRED_MERGE_SQL, LIVE_SOURCE_GUESS_SQL
+from openbrain.brain.services.reviews import (
+    DECIDED_MERGE_SQL,
+    DEFERRED_MERGE_SQL,
+    LIVE_SOURCE_GUESS_SQL,
+)
 
 # ---------------------------------------------------------------------------
 # hybrid_search
@@ -343,15 +347,16 @@ def recent_entities(window_days: int = 30) -> dict:
 
 
 # The merge_candidates count applies the same deferral gate (concept rule plus
-# husk pairs, #143 S4) as the review_queue loader so the badge always matches
-# the visible list.
+# husk pairs, #143 S4) and already-decided gate (#153) as the review_queue
+# loader so the badge always matches the visible list.
 _PENDING_REVIEWS_SQL = f"""
     select
       (select count(*) from brain.merge_candidates mc
          join brain.entities ea on ea.id = mc.entity_a
          join brain.entities eb on eb.id = mc.entity_b
         where mc.status = 'pending'
-          and not ({DEFERRED_MERGE_SQL}))::int as merge_candidates,
+          and not ({DEFERRED_MERGE_SQL})
+          and not ({DECIDED_MERGE_SQL}))::int as merge_candidates,
       (select count(*) from brain.claims c
         where c.polarity <> 'retracted'
           and c.confidence < 0.6
