@@ -41,6 +41,7 @@ from openbrain.brain.services.deletes import (
 from openbrain.brain.services.edits import edit_experience
 from openbrain.brain.services.entities import confirm_claim, retract_claim
 from openbrain.brain.services.feed import bucket_by_day, get_recent_feed
+from openbrain.brain.services.forget import code_name_entities, forget_entities
 from openbrain.brain.services.mcp_reads import pending_reviews
 from openbrain.brain.services.reads import (
     get_entity_detail,
@@ -552,6 +553,57 @@ def review_bulk_guesses(request):
             "surfaces": _tab_surfaces(pending),
             "review_pending_total": pending["total"],
             "inbox_zero": pending["total"] == 0,
+        },
+    )
+
+
+def _forget_summary(params) -> dict | None:
+    if "forgot" not in params:
+        return None
+    try:
+        return {k: int(params.get(k, 0)) for k in ("forgot", "claims", "questions")}
+    except ValueError:
+        return None
+
+
+@brain_login_required
+def review_code_names(request):
+    """List entities named like source code and forget the ticked ones (#146).
+
+    Superuser-gated like the rest of /review. A POST forgets only ids that the
+    page listed ("shown"), that were ticked ("forget"), and that still look like
+    code now, so a crafted or stale form cannot remove a plain name. The delete
+    is permanent and audited; the redirect carries the counts for the summary.
+    """
+    if request.method not in ("GET", "POST"):
+        return HttpResponseNotAllowed(["GET", "POST"])
+    if not brain_schema_present():
+        return render(request, "brain/_schema_unavailable.html")
+    if not request.user.is_superuser:
+        return HttpResponseForbidden(
+            "The review queue is available to the operator only."
+        )
+    if request.method == "POST":
+        listed = {row["entity_id"] for row in code_name_entities()}
+        shown = set(request.POST.getlist("shown"))
+        ids = [i for i in request.POST.getlist("forget") if i in shown and i in listed]
+        result = forget_entities(ids, actor=f"ui-session:{request.user.pk}")
+        return redirect(
+            f"/review/code-names?forgot={result['forgotten']}"
+            f"&claims={result['claims_deleted']}"
+            f"&questions={result['questions_cancelled']}"
+        )
+    rows = code_name_entities()
+    return render(
+        request,
+        "brain/review_code_names.html",
+        {
+            "rows": rows,
+            "summary": _forget_summary(request.GET),
+            "totals": {
+                "notes": sum(r["notes"] for r in rows),
+                "claims": sum(r["claims"] for r in rows),
+            },
         },
     )
 

@@ -1,0 +1,71 @@
+{# ABOUTME: The /review/code-names page (#146): entities named like source code, ticked, with what forgetting removes. #}
+{# ABOUTME: One form posts the shown and ticked ids; the server forgets them permanently and redirects with counts. #}
+{% extends "base.html" %}
+{% block title %}Code names — Mind Grapes{% endblock %}
+{% block main_column %}is-10{% endblock %}
+{% block content %}
+  <p class="is-size-7"><a href="/review">← Review</a></p>
+  <h1 class="title is-4">Code names</h1>
+  <p class="subtitle is-6 has-text-grey">
+    Names that look like source code: files, functions, variables, tables.
+    Forgetting one deletes it for good, with every claim about it and its links
+    to notes. The notes themselves stay. New notes no longer create these.
+  </p>
+
+  {% if summary %}
+    <div class="notification is-success is-light" role="status" data-testid="forget-summary"
+         data-forgot="{{ summary.forgot }}" data-claims="{{ summary.claims }}" data-questions="{{ summary.questions }}">
+      Forgot {{ summary.forgot }} name{{ summary.forgot|pluralize }}, {{ summary.claims }} claim{{ summary.claims|pluralize }}
+      and {{ summary.questions }} open question{{ summary.questions|pluralize }}.
+    </div>
+  {% endif %}
+
+  {% if rows %}
+    <form method="post" action="/review/code-names" data-forget-form>
+      {% csrf_token %}
+      <p class="is-size-7 has-text-grey mb-2" data-testid="code-names-showing">
+        {{ rows|length }} name{{ rows|length|pluralize }}, in {{ totals.notes }} note{{ totals.notes|pluralize }}
+        with {{ totals.claims }} claim{{ totals.claims|pluralize }}. Untick anything you want to keep.
+      </p>
+      <ul>
+        {% for r in rows %}
+          <li class="py-1" style="border-bottom: 1px solid #ededed; overflow-wrap: anywhere;" data-testid="code-name-row">
+            <input type="hidden" name="shown" value="{{ r.entity_id }}">
+            <label class="checkbox">
+              <input type="checkbox" name="forget" value="{{ r.entity_id }}" data-testid="code-name-mark" checked>
+              <code>{{ r.canonical_name }}</code>
+            </label>
+            <span class="tag is-light is-small">{{ r.kind }}</span>
+            <span class="is-size-7 has-text-grey">
+              {{ r.notes }} note{{ r.notes|pluralize }}, {{ r.claims }} claim{{ r.claims|pluralize }}{% if r.merged %}, {{ r.merged }} merged duplicate{{ r.merged|pluralize }}{% endif %}
+            </span>
+          </li>
+        {% endfor %}
+      </ul>
+      <button type="submit" class="button is-danger mt-3" data-testid="forget-submit">
+        <span>Forget <span data-testid="forget-count">{{ rows|length }}</span> ticked</span>
+      </button>
+    </form>
+  {% else %}
+    <p class="has-text-grey" data-testid="code-names-empty">No code names left.</p>
+  {% endif %}
+{% endblock %}
+{% block extra_body %}
+  <script>
+    // Live count on the button and one confirm before a permanent delete.
+    (function () {
+      const form = document.querySelector("[data-forget-form]");
+      if (!form) return;
+      const ticked = () => form.querySelectorAll("input[name=forget]:checked").length;
+      form.addEventListener("change", () => {
+        form.querySelector("[data-testid=forget-count]").textContent = ticked();
+      });
+      form.addEventListener("submit", (e) => {
+        const n = ticked();
+        if (!n || !window.confirm(`Forget ${n} name${n === 1 ? "" : "s"} for good? This cannot be undone.`)) {
+          e.preventDefault();
+        }
+      });
+    })();
+  </script>
+{% endblock %}
