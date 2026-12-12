@@ -333,6 +333,84 @@ class TestHandleNotification:
             )
             assert cur.fetchall() == [("works_at",)]
 
+    def test_code_identifier_never_becomes_an_entity(self):
+        # #146: a code-named org object drops its claim; a decision that mentions
+        # code keeps its words as text; neither mints an entity.
+        def claim(predicate, obj, kind, detail=None):
+            return {
+                "subject": "Jim",
+                "subject_kind": "person",
+                "predicate": predicate,
+                "predicate_detail": detail,
+                "object": obj,
+                "object_kind": kind,
+                "support_kind": "verbatim",
+                "confidence": 0.9,
+            }
+
+        claims = {
+            "claims": [
+                claim("works_at", "zq_ledger_service.py", "org"),
+                claim("decided_to", "rename zq_user_id to account_id", "concept"),
+                claim("works_at", "Acme", "org"),
+            ]
+        }
+        eid = _seed_inprogress(content="Jim at Acme renamed zq_user_id.")
+
+        outcome = handle_notification(eid, extract=lambda **_k: claims)
+
+        assert outcome["claims_inserted"] == 2
+        assert outcome["claims_skipped_code"] == 1
+        with connection.cursor() as cur:
+            cur.execute(
+                "select count(*) from brain.entities where canonical_name in "
+                "('zq_ledger_service.py', 'rename zq_user_id to account_id')"
+            )
+            assert cur.fetchone()[0] == 0
+            cur.execute(
+                "select c.object_literal from brain.claims c "
+                "join brain.claim_sources cs on cs.claim_id = c.id "
+                "where cs.experience_id = %s::uuid and c.predicate = 'decided_to'",
+                [eid],
+            )
+            assert cur.fetchall() == [("rename zq_user_id to account_id",)]
+
+    def test_code_files_and_calls_mint_no_entity_but_products_do(self):
+        # #146 acceptance: a note naming invoice_parser.py and compute_totals()
+        # yields no entity for either, while a product such as "Quillfern iOS" still does.
+        def claim(predicate, obj):
+            return {
+                "subject": "Jim",
+                "subject_kind": "person",
+                "predicate": predicate,
+                "predicate_detail": None,
+                "object": obj,
+                "object_kind": "org",
+                "support_kind": "verbatim",
+                "confidence": 0.9,
+            }
+
+        claims = {
+            "claims": [
+                claim("working_on", "invoice_parser.py"),
+                claim("blocked_by", "compute_totals()"),
+                claim("working_on", "Quillfern iOS"),
+            ]
+        }
+        eid = _seed_inprogress(
+            content="Jim fixed invoice_parser.py and compute_totals() for Quillfern iOS."
+        )
+
+        outcome = handle_notification(eid, extract=lambda **_k: claims)
+
+        assert outcome["claims_skipped_code"] == 2
+        with connection.cursor() as cur:
+            cur.execute(
+                "select canonical_name from brain.entities where canonical_name in "
+                "('invoice_parser.py', 'compute_totals()', 'Quillfern iOS')"
+            )
+            assert [r[0] for r in cur.fetchall()] == ["Quillfern iOS"]
+
     def test_skips_when_not_in_progress(self):
         # A bare 'pending' row was never claimed by the cron proc.
         eid = str(uuid.uuid4())
