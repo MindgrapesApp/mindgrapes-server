@@ -203,6 +203,7 @@ def test_new_accumulator_shape():
         "entities_created_for_objects": 0,
         "literal_objects_fell_back": 0,
         "claims_skipped_self": 0,
+        "claims_skipped_code": 0,
         "provisional_binds_queued": 0,
         "surfaces_repaired": 0,
         "surfaces_dropped": 0,
@@ -443,3 +444,31 @@ def test_open_loop_shape_verdicts_are_counted_for_any_action(writer):
     acc = _write(_claim(), review)
 
     assert acc["open_loops_detected"] == 2
+
+
+# #146: a claim about a source-code identifier is dropped before any entity is bound.
+@pytest.mark.parametrize(
+    ("subject", "object_name", "object_kind"),
+    [
+        ("invoice_parser.py", "Initech", "org"),
+        ("B", "compute_totals()", "concept"),
+        ("B", "billingQueue", "concept"),
+    ],
+)
+def test_code_named_subject_or_object_skips_claim(
+    writer, subject, object_name, object_kind
+):
+    claim = _claim(object_kind) | {"subject": subject, "object": object_name}
+
+    acc = _write(claim)
+
+    assert acc["claims_inserted"] == 0
+    assert acc["claims_skipped_code"] == 1
+    assert writer == []
+
+
+def test_plain_names_still_write_the_claim(writer):
+    acc = _write(_claim("org") | {"subject": "Acme iOS"})
+
+    assert acc["claims_inserted"] == 1
+    assert acc["claims_skipped_code"] == 0

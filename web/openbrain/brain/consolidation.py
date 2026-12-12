@@ -203,13 +203,15 @@ def handle_notification(
         }
 
     logger.info(
-        "consolidation: %s attempt=%s complete claims=%s skipped_self=%s queued=%s "
+        "consolidation: %s attempt=%s complete claims=%s skipped_self=%s skipped_code=%s "
+        "queued=%s "
         "surfaces_repaired=%s surfaces_dropped=%s surfaces_flagged=%s "
         "claims_skipped_surface=%s open_loops_detected=%s spacy_ms=%s",
         experience_id,
         attempts,
         acc["claims_inserted"],
         acc["claims_skipped_self"],
+        acc["claims_skipped_code"],
         acc["provisional_binds_queued"],
         acc["surfaces_repaired"],
         acc["surfaces_dropped"],
@@ -225,6 +227,7 @@ def handle_notification(
         "claims_inserted": acc["claims_inserted"],
         "claim_sources_inserted": acc["claim_sources_inserted"],
         "claims_skipped_self": acc["claims_skipped_self"],
+        "claims_skipped_code": acc["claims_skipped_code"],
         "provisional_binds_queued": acc["provisional_binds_queued"],
         "surfaces_repaired": acc["surfaces_repaired"],
         "surfaces_dropped": acc["surfaces_dropped"],

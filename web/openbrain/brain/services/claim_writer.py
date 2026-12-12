@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from openbrain.brain.db import dictfetchall
 from openbrain.brain.nlp.surfaces import Verdict
+from openbrain.brain.services.code_names import looks_like_source_code
 from openbrain.brain.services.entity_resolver import resolve_or_create_entity
 from openbrain.brain.services.name_matching import (
     REUSE_THRESHOLD,
@@ -165,6 +166,7 @@ def new_accumulator() -> dict:
         "entities_created_for_objects": 0,
         "literal_objects_fell_back": 0,
         "claims_skipped_self": 0,
+        "claims_skipped_code": 0,
         "provisional_binds_queued": 0,
         "surfaces_repaired": 0,
         "surfaces_dropped": 0,
@@ -365,6 +367,9 @@ def write_claim_for_experience(
     ("I met Jim", "Jim knows me") is DROPPED rather than written: there is no owner
     self-entity to bind it to yet (#48), and the alternative — a `person` entity
     named "I" — is silent data corruption on the most common capture shape (#56).
+    A claim whose subject or object is a source-code identifier
+    (``looks_like_source_code``) is dropped too: the owner chose not to remember
+    code (#146).
 
     ``repoints`` maps entity ids to the ids a human already chose; it is applied once
     to the final subject and object ids. ``skip_claim`` receives the resulting claim
@@ -375,6 +380,12 @@ def write_claim_for_experience(
         claim["object"]
     ):
         acc["claims_skipped_self"] += 1
+        return None
+    if looks_like_source_code(claim["subject"]) or looks_like_source_code(
+        claim["object"]
+    ):
+        # #146: the owner chose not to remember source-code identifiers.
+        acc["claims_skipped_code"] += 1
         return None
 
     names = _review_claim_surfaces(review_surface, experience_id, claim, bindings, acc)
