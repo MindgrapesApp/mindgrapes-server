@@ -27,6 +27,7 @@ urlpatterns = [
         name="brain-review-bulk-guesses",
     ),
     path("review/code-names", views.review_code_names, name="brain-review-code-names"),
+    path("review/merges", views.review_merges, name="brain-review-merges"),
     path(
         "review/<str:surface>/<uuid:id>/<str:action>",
         views.review_action,

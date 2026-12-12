@@ -43,6 +43,11 @@ from openbrain.brain.services.entities import confirm_claim, retract_claim
 from openbrain.brain.services.feed import bucket_by_day, get_recent_feed
 from openbrain.brain.services.forget import code_name_entities, forget_entities
 from openbrain.brain.services.mcp_reads import pending_reviews
+from openbrain.brain.services.merge_batch import (
+    BATCH_SIZE,
+    decide_merges,
+    merge_batch_rows,
+)
 from openbrain.brain.services.reads import (
     get_entity_detail,
     get_entity_mentions,
@@ -605,6 +610,58 @@ def review_code_names(request):
                 "claims": sum(r["claims"] for r in rows),
             },
         },
+    )
+
+
+def _merge_decisions(post) -> list[dict]:
+    """[{id, keep, winner_id}] for every shown pair; ticked "keep" pairs stay apart."""
+    keep = set(post.getlist("keep"))
+    decisions = []
+    for raw in dict.fromkeys(post.getlist("shown")):
+        try:
+            candidate_id = str(uuid.UUID(raw))
+        except ValueError:
+            continue
+        decisions.append(
+            {
+                "id": candidate_id,
+                "keep": raw in keep,
+                "winner_id": post.get(f"winner-{raw}"),
+            }
+        )
+    return decisions[:BATCH_SIZE]
+
+
+@brain_login_required
+def review_merges(request):
+    """Decide many merge suggestions in one submit (the guess checklist pattern).
+
+    Superuser-gated like the rest of /review. GET lists up to BATCH_SIZE visible
+    pairs, most at stake first, optionally filtered by name (q). The POST acts on
+    the pairs the page showed: ticked "keep" pairs stay apart, the rest merge into
+    the chosen side. Each pair commits on its own and a failure is reported on its
+    row; the page then shows the result and the next batch.
+    """
+    if request.method not in ("GET", "POST"):
+        return HttpResponseNotAllowed(["GET", "POST"])
+    if not brain_schema_present():
+        return render(request, "brain/_schema_unavailable.html")
+    if not request.user.is_superuser:
+        return HttpResponseForbidden(
+            "The review queue is available to the operator only."
+        )
+    query = (request.POST.get("q") or request.GET.get("q") or "").strip()
+    result = None
+    if request.method == "POST":
+        decisions = _merge_decisions(request.POST)
+        if not decisions:
+            return HttpResponseBadRequest("List at least one shown pair.")
+        result = decide_merges(decisions, actor=f"ui-session:{request.user.pk}")
+    rows = merge_batch_rows(viewer_id(request), query=query or None)
+    return render(
+        request,
+        "brain/review_merges.html",
+        {"rows": rows, "query": query, "result": result},
     )
 
 
