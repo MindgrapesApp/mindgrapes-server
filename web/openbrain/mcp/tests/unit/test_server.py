@@ -998,7 +998,8 @@ def test_review_queue_how_names_real_tools_with_valid_args(monkeypatch):
         if choice["how"]
     ]
     assert {h["tool"] for h in calls} == {
-        "merge_entities",
+        "resolve_merge_candidate",
+        "confirm_claim",
         "retract_claim",
         "resolve_disambiguation",
         "resolve_correction",

@@ -6,6 +6,7 @@ import pytest
 from django.db import connection
 from fastmcp.exceptions import ToolError
 
+from openbrain.brain.services.review_briefs import describe_review_queue
 from openbrain.brain.services.reviews import review_queue
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("brain_write_txn")]
@@ -224,3 +225,41 @@ def test_confirm_twice_already_confirmed(call_tool):
 def test_unknown_claim_no_longer_exists(call_tool):
     with pytest.raises(ToolError, match="no longer exists"):
         call_tool("confirm_claim", {"claim_id": _id()})
+
+
+def _brief(surface, key, value):
+    briefs = describe_review_queue(review_queue(surface), "itest")[surface]
+    return next(i for i in briefs if i[key] == value)
+
+
+def _choice(item, tool, **match):
+    return next(
+        c
+        for c in item["choices"]
+        if c["how"]["tool"] == tool
+        and all(c["how"]["args"].get(k) == v for k, v in match.items())
+    )
+
+
+def test_keep_separate_brief_how_clears_the_pair(call_tool):
+    mid, _, _ = _pair()
+    how = _choice(
+        _brief("merge_candidates", "id", mid),
+        "resolve_merge_candidate",
+        decision="keep_separate",
+    )["how"]
+
+    call_tool(how["tool"], how["args"])
+
+    assert _status(mid) == "kept_separate"
+
+
+def test_confirm_brief_how_clears_the_claim(call_tool):
+    cid = _low_claim()
+    how = _choice(_brief("low_confidence_claims", "claim_id", cid), "confirm_claim")[
+        "how"
+    ]
+
+    call_tool(how["tool"], how["args"])
+
+    assert cid not in _queued_claims()

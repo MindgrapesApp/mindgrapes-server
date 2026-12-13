@@ -121,8 +121,8 @@ def test_merge_brief_uses_names_and_its_merge_args_resolve_the_pair():
     assert a not in item["summary"] and b not in item["summary"]
     assert item["stakes_notes"] == 3
     first = item["choices"][0]
-    assert first["how"]["args"] == {"loser_id": a, "winner_id": b}
-    entities.merge_entities(**first["how"]["args"])
+    assert first["how"]["args"] == {"id": mid, "decision": "merge", "winner_id": b}
+    reviews.resolve_merge_candidate(mid, "confirm", winner_id=b)
     assert (
         _one("select status from brain.merge_candidates where id=%s::uuid", [mid])
         == "merged"
@@ -206,7 +206,7 @@ def test_low_confidence_excerpt_is_viewer_scoped_and_retract_args_retract():
     assert "Ada briefs works_at Acme briefs" in mine["summary"]
     assert mine["excerpt"] == "Ada started at Acme briefs"
     assert theirs["excerpt"] is None
-    retract = next(c for c in mine["choices"] if c["how"])
+    retract = next(c for c in mine["choices"] if c["how"]["tool"] == "retract_claim")
     entities.retract_claim(**retract["how"]["args"])
     assert (
         _one("select polarity::text from brain.claims where id=%s::uuid", [cid])
