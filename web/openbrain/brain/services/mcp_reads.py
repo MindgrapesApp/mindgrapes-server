@@ -10,11 +10,14 @@ from openbrain.brain.db import (
     to_vector_literal,
 )
 from openbrain.brain.embeddings import embed_query
+from openbrain.brain.liveness import VISIBLE_CLAIM_SQL
 from openbrain.brain.services.reads import get_summary
 from openbrain.brain.services.reviews import (
     DECIDED_MERGE_SQL,
     DEFERRED_MERGE_SQL,
+    LIVE_GUESS_ENTITY_SQL,
     LIVE_SOURCE_GUESS_SQL,
+    RETIRED_SIDE_SQL,
 )
 
 # ---------------------------------------------------------------------------
@@ -42,7 +45,7 @@ _TOPIC_IDS_SQL = (
     "%s, 'concept'::brain.entity_kind) as ids"
 )
 
-_PROVENANCE_SQL = """
+_PROVENANCE_SQL = f"""
     select cs.experience_id::text as experience_id,
            c.id::text             as claim_id,
            c.predicate            as predicate,
@@ -58,6 +61,7 @@ _PROVENANCE_SQL = """
       join brain.claims c on c.id = cs.claim_id
      where cs.experience_id = any(%s::uuid[])
        and (%s or c.polarity <> 'retracted')
+       and {VISIBLE_CLAIM_SQL.format(claim="c")}
        and (c.confidence is null or c.confidence >= %s)
      order by c.confidence desc nulls last, c.created_at
 """
@@ -356,20 +360,24 @@ _PENDING_REVIEWS_SQL = f"""
          join brain.entities eb on eb.id = mc.entity_b
         where mc.status = 'pending'
           and not ({DEFERRED_MERGE_SQL})
-          and not ({DECIDED_MERGE_SQL}))::int as merge_candidates,
+          and not ({DECIDED_MERGE_SQL})
+          and not ({RETIRED_SIDE_SQL}))::int as merge_candidates,
       (select count(*) from brain.claims c
         where c.polarity <> 'retracted'
+          and {VISIBLE_CLAIM_SQL.format(claim="c")}
           and c.confidence < 0.6
           and exists (select 1 from brain.claim_sources cs
                        where cs.claim_id = c.id
                          and cs.support_kind = 'inferred'))::int
         as low_confidence_claims,
-      (select count(*) from brain.claims
-        where superseded_by is not null
-          and polarity <> 'retracted')::int as contradictions,
+      (select count(*) from brain.claims c
+        where c.superseded_by is not null
+          and c.polarity <> 'retracted'
+          and {VISIBLE_CLAIM_SQL.format(claim="c")})::int as contradictions,
       (select count(*) from brain.disambiguations d
         where status = 'pending'
-          and {LIVE_SOURCE_GUESS_SQL})::int as disambiguations,
+          and {LIVE_SOURCE_GUESS_SQL}
+          and {LIVE_GUESS_ENTITY_SQL})::int as disambiguations,
       (select count(*) from brain.proposed_corrections
         where status = 'pending')::int as proposed_corrections
 """

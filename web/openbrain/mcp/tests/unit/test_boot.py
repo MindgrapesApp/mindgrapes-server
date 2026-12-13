@@ -66,3 +66,25 @@ def test_spine_matches_init_sql_files():
     for mid, name in SPINE:
         sql = init_dir / f"{mid}-{name}.sql"
         assert sql.exists(), f"manifest entry {mid}-{name} has no init file {sql}"
+
+
+def _duplicate_ids(spine):
+    ids = [mid for mid, _ in spine]
+    return sorted({mid for mid in ids if ids.count(mid) > 1})
+
+
+def test_duplicate_check_catches_a_planted_duplicate():
+    assert _duplicate_ids([("24", "a"), ("25", "b"), ("25", "c")]) == ["25"]
+
+
+def test_spine_ids_are_unique():
+    # A duplicated id is silently half-applied: ledger.migrate keys by id, so
+    # the last-listed file runs twice and the first never (#128).
+    assert _duplicate_ids(SPINE) == []
+
+
+def test_every_init_sql_file_is_in_spine_once():
+    init_dir = Path(settings.BASE_DIR).parent / "init"
+    listed = [f"{mid}-{name}.sql" for mid, name in SPINE]
+    for sql in sorted(init_dir.glob("*.sql")):
+        assert listed.count(sql.name) == 1, f"{sql.name} is not in SPINE exactly once"

@@ -48,5 +48,6 @@ insert into brain.schema_migrations (id, name, applied_by) values
   ('21', 'resolve-entity-exact-first', 'bootstrap'),
   ('22', 'traversal-merged-anchor', 'bootstrap'),
   ('23', 'flatten-merge-chains', 'bootstrap'),
-  ('24', 'capture-idempotency', 'bootstrap')
+  ('24', 'capture-idempotency', 'bootstrap'),
+  ('25', 'retire-entity',     'bootstrap')
 on conflict (id) do nothing;

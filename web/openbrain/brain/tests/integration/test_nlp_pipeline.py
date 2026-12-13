@@ -126,3 +126,13 @@ def test_refresh_failure_keeps_the_last_names(nlp, caplog):
     assert verdict.reason == "ok"
     assert ("org", "Zzbaz Group") in known.names
     assert "known-name refresh failed" in caplog.text
+
+
+def test_load_known_names_leaves_out_a_retired_entity(brain_write_txn):
+    eid = _seed("person", "Rhoswen Zzretired", ["Rhos Zzretired"])
+    with connection.cursor() as cur:
+        cur.execute(
+            "update brain.entities set retired_at = now() where id = %s::uuid", [eid]
+        )
+        names = load_known_names(cur)
+    assert not any("Zzretired" in n for _, n in names)

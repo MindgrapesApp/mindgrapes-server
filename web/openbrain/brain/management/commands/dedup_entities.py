@@ -31,6 +31,7 @@ import json
 from django.core.management.base import BaseCommand
 from django.db import connection, transaction
 
+from openbrain.brain.liveness import LIVE_ENTITY_SQL
 from openbrain.brain.services import name_matching, probabilistic
 from openbrain.brain.services.dedup import plan_dedup
 from openbrain.brain.services.entities import merge_entities
@@ -41,10 +42,10 @@ _KINDS = ("person", "org", "event", "place", "concept", "animal")
 # probabilistic Fellegi-Sunter scorer. Blocking is scorer-independent either way.
 _SCORERS = {"default": name_matching, "fs": probabilistic}
 
-_LOAD_SQL = """
+_LOAD_SQL = f"""
     select id::text as id, kind::text as kind, canonical_name, aliases
-      from brain.entities
-     where merged_into is null
+      from brain.entities e
+     where {LIVE_ENTITY_SQL.format(alias="e")}
        and (%s::text is null or kind = %s::brain.entity_kind)
 """
 

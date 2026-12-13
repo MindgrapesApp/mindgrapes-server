@@ -151,3 +151,15 @@ def test_pair_with_no_candidate_row_is_still_merged_by_apply():
 
     winners = {_merged_into(a), _merged_into(b)}
     assert winners == {None, a} or winners == {None, b}
+
+
+def test_a_retired_twin_is_not_merged_by_apply():
+    keep, retired = _twin_orgs()
+    with connection.cursor() as cur:
+        cur.execute(
+            "update brain.entities set retired_at = now() where id = %s::uuid",
+            [retired],
+        )
+    _run_apply()
+    assert _merged_into(retired) is None
+    assert _merged_into(keep) is None
