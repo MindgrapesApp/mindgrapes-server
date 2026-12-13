@@ -313,9 +313,7 @@ _SERVICE_PREFIX = re.compile(r"^[a-z_]+: ")
 # parameters or ids; each gets a plain sentence instead.
 _REFUSAL_TEXT = {
     "entity_merged": (
-        "One of these entities was merged into another since, so this can't be "
-        "applied from here. Unmerge it with your AI assistant (unmerge_entity) "
-        "first"
+        "One of these entities changed while you were reviewing. Reload and try again"
     ),
     "invalid_winner": "Pick one of the two entities to keep",
     "nothing_to_move": (

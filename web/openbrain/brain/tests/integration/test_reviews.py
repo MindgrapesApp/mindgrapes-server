@@ -1067,6 +1067,110 @@ def test_resolve_merge_candidate_bad_winner_refuses():
         resolve_merge_candidate(mc, "confirm", winner_id=_seed_entity())
 
 
+# --- merge candidates whose side was merged elsewhere (#167) -------------------
+
+
+def _fold(loser, winner):
+    """Merge loser into winner outside the candidate, as an earlier dedup run did."""
+    with connection.cursor() as cur:
+        cur.execute(
+            "update brain.entities set merged_into = %s::uuid where id = %s::uuid",
+            [winner, loser],
+        )
+
+
+def _merged_into(entity_id):
+    return _scalar(
+        "select merged_into::text from brain.entities where id=%s::uuid", [entity_id]
+    )
+
+
+def _candidate_status(mc):
+    return _scalar("select status from brain.merge_candidates where id=%s::uuid", [mc])
+
+
+def test_resolve_merge_candidate_follows_loser_side_merged_elsewhere():
+    full = _mentioned(_seed_entity(canonical_name="Pat Full"))
+    bare = _seed_entity(canonical_name="Pat")
+    middle = _mentioned(_seed_entity(canonical_name="Pat Middle"))
+    mc = _seed_merge_candidate(full, bare)
+    _fold(bare, middle)
+
+    res = resolve_merge_candidate(mc, "confirm", winner_id=full)
+
+    assert _merged_into(middle) == full
+    assert _merged_into(bare) == full
+    assert _candidate_status(mc) == "merged"
+    assert res["winner_id"] == full
+    assert res["loser_id"] == middle
+
+
+def test_resolve_merge_candidate_follows_winner_side_merged_elsewhere():
+    full = _seed_entity(canonical_name="Sam Full")
+    other = _mentioned(_seed_entity(canonical_name="Sam Other"))
+    live_winner = _mentioned(_seed_entity(canonical_name="Sam Live"))
+    mc = _seed_merge_candidate(full, other)
+    _fold(full, live_winner)
+
+    res = resolve_merge_candidate(mc, "confirm", winner_id=full)
+
+    assert _merged_into(other) == live_winner
+    assert _candidate_status(mc) == "merged"
+    assert res["winner_id"] == live_winner
+
+
+def test_resolve_merge_candidate_accepts_live_id_as_winner():
+    full = _mentioned(_seed_entity(canonical_name="Lee Full"))
+    bare = _seed_entity(canonical_name="Lee")
+    live = _mentioned(_seed_entity(canonical_name="Lee Live"))
+    mc = _seed_merge_candidate(full, bare)
+    _fold(bare, live)
+
+    resolve_merge_candidate(mc, "confirm", winner_id=live)
+
+    assert _merged_into(full) == live
+    assert _candidate_status(mc) == "merged"
+
+
+def test_resolve_merge_candidate_live_kind_mismatch_leaves_everything_pending():
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    person = _mentioned(_seed_entity(kind="person", canonical_name="Kai"))
+    bare = _seed_entity(kind="person", canonical_name="K")
+    org = _mentioned(_seed_entity(kind="org", canonical_name="Kai Org"))
+    mc = _seed_merge_candidate(person, bare)
+    _fold(bare, org)
+
+    with pytest.raises(ReviewActionRefused, match="kind mismatch"):
+        resolve_merge_candidate(mc, "confirm", winner_id=person)
+
+    assert _candidate_status(mc) == "pending"
+    assert _merged_into(person) is None
+    assert _merged_into(org) is None
+
+
+def test_attach_entity_names_names_a_merged_side_by_its_live_entity():
+    full = _mentioned(_seed_entity(canonical_name="Robin Full"))
+    bare = _seed_entity(kind="person", canonical_name="Robin")
+    live = _mentioned(_seed_entity(kind="person", canonical_name="Robin Live"))
+    mc = _seed_merge_candidate(full, bare)
+    _fold(bare, live)
+
+    rows = attach_entity_names(
+        [
+            r
+            for r in review_queue("merge_candidates")["merge_candidates"]
+            if r["id"] == mc
+        ],
+        "merge_candidates",
+    )
+
+    assert {rows[0]["entity_a_name"], rows[0]["entity_b_name"]} == {
+        "Robin Full",
+        "Robin Live",
+    }
+
+
 def test_resolve_disambiguation_unmatched_choice_refuses_and_stays_pending():
     from openbrain.brain.exceptions import ReviewActionRefused
 
@@ -1095,16 +1199,30 @@ def test_unknown_action_refusal_carries_a_code_and_the_action():
     assert info.value.fields == {"action": "frobnicate"}
 
 
-def test_merge_refusal_on_a_merged_side_carries_the_entity_merged_code():
+def test_merge_refusal_on_a_side_merged_mid_review_carries_the_entity_merged_code(
+    monkeypatch,
+):
+    # A side merged elsewhere before the card was read is followed (#167); one
+    # merged between that read and the merge still refuses with entity_merged.
     from openbrain.brain.exceptions import ReviewActionRefused
-    from openbrain.brain.services.entities import merge_entities
+    from openbrain.brain.services import entities
 
     a, b, elsewhere = _seed_entity(), _seed_entity(), _seed_entity()
     mc = _seed_merge_candidate(a, b)
-    merge_entities(a, elsewhere)
+    real_merge = entities.merge_entities_on_cursor
+
+    def merged_mid_review(cursor, loser_id, winner_id, **kwargs):
+        cursor.execute(
+            "update brain.entities set merged_into = %s::uuid where id = %s::uuid",
+            [elsewhere, loser_id],
+        )
+        return real_merge(cursor, loser_id, winner_id, **kwargs)
+
+    monkeypatch.setattr(entities, "merge_entities_on_cursor", merged_mid_review)
     with pytest.raises(ReviewActionRefused) as info:
         resolve_merge_candidate(mc, "confirm", winner_id=b)
     assert info.value.code == "entity_merged"
+    assert _candidate_status(mc) == "pending"
 
 
 def test_note_not_found_refusal_carries_a_code():

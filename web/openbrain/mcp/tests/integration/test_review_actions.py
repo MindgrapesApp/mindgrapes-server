@@ -119,6 +119,39 @@ def test_merge_by_candidate_stamps_merged(call_tool):
     assert _status(mid) == "merged"
 
 
+def test_merge_follows_a_side_merged_elsewhere(call_tool):
+    # #167: the short-name side was folded into a third entity after the pair
+    # was raised. The card names that live entity and the merge lands on it.
+    mid, a, b = _pair()
+    live = _entity(f"Grace Brewster {_id()[:8]}")
+    _mention(_note(), live, "Grace Brewster")
+    with connection.cursor() as cur:
+        cur.execute(
+            "update brain.entities set merged_into = %s::uuid where id = %s::uuid",
+            [live, b],
+        )
+    card = call_tool("review_queue", {"kind": "merge_candidates"})
+    row = next(r for r in card["merge_candidates"] if r["id"] == mid)
+    live_name = _one(
+        "select canonical_name from brain.entities where id=%s::uuid", [live]
+    )
+    assert live_name in {row["entity_a_name"], row["entity_b_name"]}
+
+    out = call_tool(
+        "resolve_merge_candidate", {"id": mid, "decision": "merge", "winner_id": a}
+    )
+
+    assert (out["status"], out["winner_id"], out["loser_id"]) == ("merged", a, live)
+    assert (
+        str(_one("select merged_into from brain.entities where id=%s::uuid", [live]))
+        == a
+    )
+    assert (
+        str(_one("select merged_into from brain.entities where id=%s::uuid", [b])) == a
+    )
+    assert _status(mid) == "merged"
+
+
 def test_resolving_twice_is_already_handled(call_tool):
     mid, _, _ = _pair()
     call_tool("resolve_merge_candidate", {"id": mid, "decision": "keep_separate"})
