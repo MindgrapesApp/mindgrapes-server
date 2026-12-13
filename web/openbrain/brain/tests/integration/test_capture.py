@@ -10,6 +10,7 @@ Requires the dev stack up (make dev-up); run via make dev-test-integration.
 """
 
 import json
+import logging
 import uuid
 
 import httpx
@@ -239,6 +240,35 @@ def test_capture_embedding_failure_writes_row_with_null_embedding():
             [marker],
         )
         == 1
+    )
+
+
+@override_settings(
+    BRAIN_EMBED_FN=f"{_MOD}._embed_boom", BRAIN_METADATA_FN=f"{_MOD}._metadata"
+)
+def test_capture_embedding_failure_logs_the_error_and_the_row(caplog):
+    caplog.set_level(logging.WARNING, logger="openbrain.brain.services.captures")
+
+    eid = capture(content="logged outage", owner=OWNER, account_id="household")[
+        "experience_id"
+    ]
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("openrouter unavailable" in m for m in messages)
+    assert any(eid in m for m in messages)
+
+
+@override_settings(
+    BRAIN_EMBED_FN=f"{_MOD}._embed",
+    BRAIN_METADATA_FN=f"{_MOD}._metadata_transport_error",
+)
+def test_capture_metadata_fallback_logs_the_error(caplog):
+    caplog.set_level(logging.WARNING, logger="openbrain.brain.services.captures")
+
+    capture(content="logged metadata outage", owner=OWNER, account_id="household")
+
+    assert any(
+        "No address associated with hostname" in r.getMessage() for r in caplog.records
     )
 
 

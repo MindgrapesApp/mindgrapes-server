@@ -2,6 +2,8 @@
 # ABOUTME: Picks the bare vs structured path, embeds before the txn, returns the MCP structuredContent dict.
 
 
+import logging
+
 import httpx
 from django.conf import settings
 from django.db import transaction
@@ -31,6 +33,8 @@ from openbrain.brain.services.reviews import open_provisional_binding_on_cursor
 # params nor usable EXIF, and never an error.
 _DEFAULT_SOURCE_KIND = "manual"
 
+_logger = logging.getLogger(__name__)
+
 
 def _embed_or_none(content, embedding) -> str | None:
     """The row's vector literal, or None when the embeddings provider failed (#74).
@@ -43,7 +47,8 @@ def _embed_or_none(content, embedding) -> str | None:
         return to_vector_literal(embedding)
     try:
         return to_vector_literal(embed_query(content))
-    except EmbeddingError:
+    except EmbeddingError as err:
+        _logger.warning("capture: embeddings unavailable, writing without (%s)", err)
         return None
 
 
@@ -53,7 +58,8 @@ def _metadata_or_fallback(content) -> dict:
     # is what an unparseable completion already gets.
     try:
         return import_string(settings.BRAIN_METADATA_FN)(content)
-    except (httpx.HTTPError, ValueError):
+    except (httpx.HTTPError, ValueError) as err:
+        _logger.warning("capture: metadata unavailable, using fallback (%s)", err)
         return dict(_FALLBACK_METADATA)
 
 
@@ -227,6 +233,10 @@ def _bare_capture(
             }
             if embedding_lit is None:
                 result["embedding_pending"] = True
+                _logger.warning(
+                    "capture: %s written without embedding; worker fills it in",
+                    experience_id,
+                )
             # Phase 2: claim (owner, key) atomically with the experience. Zero rows
             # means a concurrent racer won — roll this txn back and replay theirs.
             if idempotency_key and not claim_idempotent(
@@ -323,6 +333,10 @@ def _structured_capture(
             }
             if embedding_lit is None:
                 result["embedding_pending"] = True
+                _logger.warning(
+                    "capture: %s written without embedding; worker fills it in",
+                    experience_id,
+                )
             # Phase 2: claim (owner, key) atomically with the experience; a zero-row
             # conflict means a concurrent racer won — roll back and replay theirs.
             if idempotency_key and not claim_idempotent(
