@@ -209,15 +209,21 @@ def _split_suffix(tokens: list[str]) -> tuple[list[str], str | None]:
     return tokens, None
 
 
-def _person_score(forms_a: list[str], forms_b: list[str]) -> float:
-    # A single bare given name that is a strict token-subset of a fuller name is
-    # a confident abbreviation ("Ada" of "Ada Lovelace").
+def _any_abbreviation(forms_a: list[str], forms_b: list[str]) -> bool:
     for na in forms_a:
         ta = na.split()
         for nb in forms_b:
             tb = nb.split()
             if _is_abbreviation(ta, tb) or _is_abbreviation(tb, ta):
-                return CONTAINMENT_SCORE
+                return True
+    return False
+
+
+def _person_score(forms_a: list[str], forms_b: list[str]) -> float:
+    # A single bare given name that is a strict token-subset of a fuller name is
+    # a confident abbreviation ("Ada" of "Ada Lovelace").
+    if _any_abbreviation(forms_a, forms_b):
+        return CONTAINMENT_SCORE
 
     # Otherwise fuzzy-match, but only between full (multi-token) names that agree
     # on generational suffix and core token-count. Bare shared given names

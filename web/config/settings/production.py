@@ -12,7 +12,7 @@ if not SECRET_KEY or SECRET_KEY.startswith("django-insecure-"):
 
     raise ImproperlyConfigured(
         "SECRET_KEY is empty or a django-insecure-* placeholder; generate one with "
-        "python -c \"import secrets; print(secrets.token_urlsafe(64))\""
+        'python -c "import secrets; print(secrets.token_urlsafe(64))"'
     )
 # Loopback is always allowed so the in-container healthcheck — which probes
 # http://127.0.0.1:8000/healthz directly, with no Host rewrite — is never

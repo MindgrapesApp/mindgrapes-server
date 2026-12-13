@@ -12,7 +12,9 @@ Run it with the dev browser installed:
 
 import pytest
 from allauth.mfa.models import Authenticator
+from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.sessions.backends.db import SessionStore
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from openbrain.accounts.models import EnrollmentToken
@@ -26,6 +28,14 @@ def _webauthn_count(user):
     return Authenticator.objects.filter(
         user=user, type=Authenticator.Type.WEBAUTHN
     ).count()
+
+
+def _session_user_id(page):
+    """The user id the browser's session cookie is signed in as, or None."""
+    for cookie in page.context.cookies():
+        if cookie["name"] == settings.SESSION_COOKIE_NAME:
+            return SessionStore(session_key=cookie["value"]).get("_auth_user_id")
+    return None
 
 
 def test_enroll_login_logout_login_and_second_passkey(
@@ -62,7 +72,7 @@ def test_enroll_login_logout_login_and_second_passkey(
     except PlaywrightTimeoutError:
         pass  # auto-trigger already started the login
     page.wait_for_url(f"{live_server.url}/")
-    assert "member@example.net" in page.content()
+    assert _session_user_id(page) == str(user.pk)
 
     # 5. Register a second passkey on a second device.
     add_authenticator()
