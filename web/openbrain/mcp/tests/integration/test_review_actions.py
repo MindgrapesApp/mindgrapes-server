@@ -150,3 +150,77 @@ def test_keep_separate_ignores_winner(call_tool):
 def test_unknown_candidate_not_found(call_tool):
     with pytest.raises(ToolError, match="not found"):
         call_tool("resolve_merge_candidate", {"id": _id(), "decision": "keep_separate"})
+
+
+def _low_claim():
+    """An inferred claim at confidence 0.2 from a live note; review_queue lists it."""
+    tag = _id()[:8]
+    subject, obj = _entity(f"Ada {tag}"), _entity(f"Acme {tag}", "concept")
+    cid = _id()
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.claims (id, subject_id, predicate, object_entity_id, "
+            "confidence) values (%s::uuid, %s::uuid, 'works_at', %s::uuid, 0.2)",
+            [cid, subject, obj],
+        )
+        cur.execute(
+            "insert into brain.claim_sources (claim_id, experience_id, support_kind) "
+            "values (%s::uuid, %s::uuid, 'inferred')",
+            [cid, _note(f"Ada {tag} works at Acme {tag}")],
+        )
+    assert cid in _queued_claims()
+    return cid
+
+
+def _queued_claims():
+    rows = review_queue("low_confidence_claims")["low_confidence_claims"]
+    return {r["claim_id"] for r in rows}
+
+
+def _audits(cid):
+    with connection.cursor() as cur:
+        cur.execute(
+            "select created_by from brain.correction_events "
+            "where target_kind = 'claim' and target_id = %s::uuid",
+            [cid],
+        )
+        return [r[0] for r in cur.fetchall()]
+
+
+def test_confirm_claim_leaves_queue_and_audits(call_tool):
+    cid = _low_claim()
+
+    out = call_tool("confirm_claim", {"claim_id": cid})
+
+    assert out["confidence"] == pytest.approx(0.9)
+    assert float(
+        _one("select confidence from brain.claims where id=%s::uuid", [cid])
+    ) == pytest.approx(0.9)
+    assert cid not in _queued_claims()
+    assert _audits(cid) == ["mcp:confirm_claim"]
+
+
+def test_confirm_retracted_claim_refused(call_tool):
+    cid = _low_claim()
+    with connection.cursor() as cur:
+        cur.execute(
+            "update brain.claims set polarity = 'retracted' where id = %s::uuid", [cid]
+        )
+
+    with pytest.raises(ToolError, match="retracted"):
+        call_tool("confirm_claim", {"claim_id": cid})
+
+
+def test_confirm_twice_already_confirmed(call_tool):
+    cid = _low_claim()
+    call_tool("confirm_claim", {"claim_id": cid})
+
+    with pytest.raises(ToolError, match="already"):
+        call_tool("confirm_claim", {"claim_id": cid})
+
+    assert len(_audits(cid)) == 1
+
+
+def test_unknown_claim_no_longer_exists(call_tool):
+    with pytest.raises(ToolError, match="no longer exists"):
+        call_tool("confirm_claim", {"claim_id": _id()})

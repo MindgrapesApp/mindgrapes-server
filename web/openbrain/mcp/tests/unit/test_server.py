@@ -524,6 +524,7 @@ def test_all_tools_and_resources_registered():
         "propose_correction",
         "resolve_correction",
         "resolve_merge_candidate",
+        "confirm_claim",
         "request_disambiguation",
         "resolve_disambiguation",
         "update_experience",
@@ -1157,3 +1158,31 @@ def test_resolve_merge_candidate_maps_decision(
     assert captured["decision"] == service_decision
     assert captured["winner_id"] == winner
     assert captured["created_by"] == "mcp:resolve_merge_candidate"
+
+
+def test_confirm_claim_default_reason(monkeypatch):
+    captured = {}
+
+    def fake(claim_id, reason, **kw):
+        captured.update(claim_id=claim_id, reason=reason, **kw)
+        return {
+            "claim_id": claim_id,
+            "prior_confidence": 0.2,
+            "confidence": 0.9,
+            "correction_event_id": "ce1",
+        }
+
+    monkeypatch.setattr(entities, "confirm_claim", fake)
+    server = build_server()
+
+    async def go():
+        async with Client(server) as c:
+            return await c.call_tool("confirm_claim", {"claim_id": "c1"})
+
+    sc = _run(go()).structured_content
+    assert captured == {
+        "claim_id": "c1",
+        "reason": "confirmed over MCP: the owner says it looks right",
+        "created_by": "mcp:confirm_claim",
+    }
+    assert sc["confidence"] == 0.9

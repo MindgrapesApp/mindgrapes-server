@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from openbrain.brain.services import edits, review_briefs, reviews
+from openbrain.brain.services import edits, entities, review_briefs, reviews
 from openbrain.mcp import annotations, descriptions, schemas
 from openbrain.mcp.guards import _guarded, viewer_sub
 from openbrain.mcp.serialization import serialize
@@ -138,6 +138,26 @@ def register_review_tools(mcp) -> None:
                 winner_id=None,
                 reason=reason,
                 created_by="mcp:resolve_merge_candidate",
+            )
+        )
+
+    @mcp.tool(
+        name="confirm_claim",
+        title=annotations.TITLES["confirm_claim"],
+        description=descriptions.CONFIRM_CLAIM,
+        annotations=annotations.WRITE_IDEMPOTENT_DESTRUCTIVE,
+        output_schema=schemas.ConfirmClaimResult.model_json_schema(),
+    )
+    @_guarded
+    def confirm_claim(
+        claim_id: str,
+        reason: str | None = None,
+    ) -> dict:
+        return serialize(
+            entities.confirm_claim(
+                claim_id,
+                reason or "confirmed over MCP: the owner says it looks right",
+                created_by="mcp:confirm_claim",
             )
         )
 

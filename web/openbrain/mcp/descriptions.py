@@ -261,6 +261,17 @@ Idempotent: no (errors once the candidate is no longer pending).
 Reversible: merge, yes via unmerge_entity and its correction_events row. keep_separate: no tool reopens the candidate, and the pair will not be suggested again.
 Side effects: writes brain.merge_candidates (status, resolved_at); a merge also writes brain.entities (merged_into, aliases) and brain.correction_events."""
 
+CONFIRM_CLAIM = """Vouch for a low-confidence inferred claim: raise its confidence to 0.9 so it leaves review_queue and relationship answers count it by default. The claim's support_kind and sources are untouched. Refuses a retracted or missing claim, and one already at 0.9 or above (that error says "already").
+
+Use when: draining review_queue(kind='low_confidence_claims') and the owner, or a source you have read, says the claim is right.
+Don't use when: the claim is wrong (use retract_claim) or you are only guessing it is right: leave it pending, since it already shows on entity pages at its current confidence.
+On empty result: N/A (this is a write).
+
+Cost: low.
+Idempotent: yes in effect: a second call changes nothing and errors with "already confirmed".
+Reversible: audited in correction_events with the prior confidence, but no tool lowers confidence again; retract_claim drops the claim if it later proves wrong.
+Side effects: writes brain.claims.confidence and one brain.correction_events row."""
+
 REQUEST_DISAMBIGUATION = """Halt the current task and ask the user to choose between options. Returns status='awaiting_user_disambiguation', a token, the question, and the options array — consuming LLMs MUST surface those options to the user verbatim instead of guessing, then call resolve_disambiguation(token, choice) with the user's selection.
 
 Use when: resolve_entity returns multiple borderline candidates, a query is ambiguous, or a destructive operation needs explicit consent before the caller proceeds.
