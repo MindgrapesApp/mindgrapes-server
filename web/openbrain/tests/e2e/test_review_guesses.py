@@ -15,6 +15,7 @@ cascade), the disambiguations, the correction events on the seeded entities,
 and every entity named with the token, including the ones a reject created.
 """
 
+import re
 import uuid
 from types import SimpleNamespace
 
@@ -366,3 +367,56 @@ def test_a_rejected_submit_shows_a_visible_error_and_keeps_the_list(page, operat
     expect(rows).to_have_count(5)
     for guess in (operator.ios, operator.env, operator.vendor, *operator.elite):
         assert _status(guess) == "pending"
+
+
+def _retract_from_review(page, operator, guess):
+    """Open the guess row's source note from Disambiguations and retract it (#160)."""
+    page.goto(_url(operator))
+    row = _row(page, guess)
+    row.locator("summary").click()
+    row.locator(f'a[href^="/experience/{guess.note}?next="]').click()
+    expect(page).to_have_url(re.compile(rf"/experience/{guess.note}\?next="))
+    _click_once_htmx_bound(page.get_by_role("button", name="Retract"))
+    _click_once_htmx_bound(
+        page.locator("#delete-modal").get_by_role("button", name="Retract")
+    )
+    page.wait_for_url(f"**{_url(operator)}")
+
+
+def _click_once_htmx_bound(button):
+    """Click an htmx button only after htmx has bound it: a click on a button
+    swapped in a moment ago can land before its hx-post listener exists."""
+    button.wait_for()
+    button.page.wait_for_function(
+        "el => el['htmx-internal-data'] && el['htmx-internal-data'].initHash",
+        arg=button.element_handle(),
+    )
+    button.click()
+
+
+def test_retract_from_a_guess_note_returns_to_the_tab_with_a_notice(page, operator):
+    _retract_from_review(page, operator, operator.ios)
+
+    notice = page.get_by_test_id("brain-notice")
+    expect(notice).to_contain_text(operator.token)
+    expect(notice).to_contain_text("1 guess")
+    expect(_row(page, operator.ios)).to_have_count(0)
+    expect(page.get_by_test_id("guess-row")).to_have_count(4)
+    assert bf.is_retracted(operator.ios.note)
+    assert _status(operator.ios) == "cancelled"
+    assert _pending_others(operator) == operator.others
+
+
+def test_retract_one_note_of_a_grouped_row_shrinks_the_row(page, operator):
+    first, second = operator.elite
+    page.goto(_url(operator))
+    expect(_row(page, first).get_by_test_id("guess-count")).to_have_text("×2")
+
+    _retract_from_review(page, operator, first)
+
+    expect(page.get_by_test_id("brain-notice")).to_be_visible()
+    kept = _row(page, second)
+    expect(kept).to_be_visible()
+    expect(kept.get_by_test_id("guess-count")).to_have_count(0)
+    assert _status(first) == "cancelled"
+    assert _status(second) == "pending"

@@ -57,6 +57,13 @@
     <div class="container">
       <div class="columns is-centered">
         <div class="column {% block main_column %}is-8-tablet is-6-desktop{% endblock %}">
+          {% comment %}Only brain notices render here (#160): other queued messages
+             (allauth sign-in notices) were never shown and are dropped unread.{% endcomment %}
+          {% for message in messages %}
+            {% if "brain-notice" in message.tags %}
+              <div class="notification is-success is-light" data-testid="brain-notice">{{ message }}</div>
+            {% endif %}
+          {% endfor %}
           {% block content %}{% endblock %}
         </div>
       </div>

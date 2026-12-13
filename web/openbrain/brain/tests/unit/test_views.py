@@ -1456,8 +1456,7 @@ def test_review_experience_correction_card_shows_excerpt_note_and_reason(
     monkeypatch.setattr("openbrain.brain.views.attach_correction_targets", _attach)
     body = client.get(REVIEW_URL + "?surface=proposed_corrections").content.decode()
     assert seen["viewer"] == str(admin.pk)
-    link = f'href="/experience/{row["target_id"]}"'
-    assert link in body
+    assert _note_href(row["target_id"], "proposed_corrections") in body
     assert 'data-testid="correction-target-excerpt"' in body
     assert row["target_excerpt"] in body
     assert row["suggested_change"]["note"] in body
@@ -1540,7 +1539,7 @@ def test_review_low_confidence_card_has_statement_excerpt_and_buttons(
     assert seen["viewer"] == str(admin.pk)
     assert 'data-testid="claim-statement"' in body
     assert "mentored" in body and "Babbage" in body
-    assert 'href="/experience/ffffffff-ffff-ffff-ffff-ffffffffffff"' in body
+    assert _note_href(NOTE, "low_confidence_claims") in body
     assert f"/review/low_confidence_claims/{LOW_CID}/confirm" in body
     assert f"/review/low_confidence_claims/{LOW_CID}/retract" in body
     assert 'data-testid="review-if-skipped" data-kind="claim_stays_live"' in body
@@ -2015,3 +2014,98 @@ def test_bulk_guesses_refresh_tab_counts_out_of_band(client, admin, monkeypatch)
     _patch_bulk(monkeypatch)
     body = client.post(BULK_URL, {"shown": [G1]}).content.decode()
     assert 'id="review-tab-count-disambiguations" hx-swap-oob="true"' in body
+
+
+# --- note links on /review carry the tab to return to (#160) -----------------
+
+
+def _note_href(experience_id, surface, q=None):
+    from openbrain.brain.return_to import review_next_query
+
+    return f'href="/experience/{experience_id}{review_next_query(surface, q)}"'
+
+
+NOTE = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+
+
+def test_review_guess_excerpt_link_returns_to_the_filtered_tab(
+    client, admin, monkeypatch
+):
+    client.force_login(admin)
+    _patch_review(monkeypatch, counts=_counts(disambiguations=1))
+    _patch_checklist(monkeypatch, [_group([G1], "iOS 26", "iOS 27", HARD)])
+    body = client.get(
+        REVIEW_URL, {"surface": "disambiguations", "q": "ios & co"}
+    ).content.decode()
+    assert _note_href(NOTE, "disambiguations", "ios & co") in body
+
+
+def test_review_bulk_guesses_rerender_keeps_the_return_path(client, admin, monkeypatch):
+    client.force_login(admin)
+    _patch_bulk(monkeypatch)
+    _patch_checklist(monkeypatch, [_group([G2], "iOS 26", "iOS 27", HARD)])
+    body = client.post(
+        BULK_URL, {"shown": [G1], "reject": [G1], "q": "ios"}
+    ).content.decode()
+    assert _note_href(NOTE, "disambiguations", "ios") in body
+
+
+def test_review_correction_and_claim_links_return_to_their_tab(
+    client, admin, monkeypatch
+):
+    client.force_login(admin)
+    _patch_review(
+        monkeypatch,
+        counts=_counts(proposed_corrections=1, low_confidence_claims=1),
+        queue={
+            "proposed_corrections": [_experience_correction_row()],
+            "low_confidence_claims": [_low_claim_row()],
+        },
+    )
+    monkeypatch.setattr(
+        "openbrain.brain.views.attach_correction_targets", lambda rows, viewer: rows
+    )
+    monkeypatch.setattr(
+        "openbrain.brain.views.attach_claim_details", lambda rows, viewer: rows
+    )
+    body = client.get(REVIEW_URL + "?surface=proposed_corrections").content.decode()
+    assert _note_href(NOTE, "proposed_corrections") in body
+    body = client.get(REVIEW_URL + "?surface=low_confidence_claims").content.decode()
+    assert _note_href(NOTE, "low_confidence_claims") in body
+
+
+def test_review_action_rerendered_row_keeps_the_return_path(client, admin, monkeypatch):
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    client.force_login(admin)
+    rid = "11111111-1111-1111-1111-111111111111"
+    _patch_review(
+        monkeypatch,
+        counts=_counts(proposed_corrections=1),
+        queue={"proposed_corrections": [_experience_correction_row(rid)]},
+    )
+    monkeypatch.setattr(
+        "openbrain.brain.views.attach_correction_targets", lambda rows, viewer: rows
+    )
+
+    def _raise(*a, **k):
+        raise ReviewActionRefused("refused")
+
+    monkeypatch.setattr("openbrain.brain.views.resolve_correction", _raise)
+    body = client.post(
+        _action_url("proposed_corrections", rid, "apply")
+    ).content.decode()
+    assert _note_href(NOTE, "proposed_corrections") in body
+
+
+def test_merge_evidence_links_return_to_the_merge_tab(client, admin, monkeypatch):
+    client.force_login(admin)
+    monkeypatch.setattr("openbrain.brain.views.brain_schema_present", lambda: True)
+    monkeypatch.setattr(
+        "openbrain.brain.views.merge_candidate_evidence",
+        lambda viewer, cid: _evidence(),
+    )
+    body = client.get(EVIDENCE_URL).content.decode()
+    assert (
+        _note_href("11111111-1111-1111-1111-111111111111", "merge_candidates") in body
+    )

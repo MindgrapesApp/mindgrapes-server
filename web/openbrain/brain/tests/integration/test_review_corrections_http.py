@@ -6,6 +6,7 @@ import pytest
 from django.contrib.auth import get_user_model
 from django.db import connection
 
+from openbrain.brain.return_to import review_next_query
 from openbrain.brain.services.reviews import propose_correction
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("brain_write_txn")]
@@ -107,6 +108,7 @@ def test_review_card_shows_note_excerpt(client, operator):
 
     body = client.get("/review?surface=proposed_corrections").content.decode()
 
-    assert f'href="/experience/{exp}"' in body
+    next_query = review_next_query("proposed_corrections")
+    assert f'href="/experience/{exp}{next_query}"' in body
     assert "Bound iOS 26 to the wrong entity" in body
     assert "see the later note" in body

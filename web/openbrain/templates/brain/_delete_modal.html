@@ -32,8 +32,14 @@
       {% endif %}
     </section>
     <footer class="modal-card-foot">
+      {% if next %}
+        {# The review tab this note was opened from; the retract returns there (#160). #}
+        <input type="hidden" name="next" value="{{ next }}" id="retract-next"
+               data-testid="retract-next">
+      {% endif %}
       <button class="button is-danger"
               hx-post="/experience/{{ experience.id }}/delete"
+              {% if next %}hx-include="#retract-next"{% endif %}
               hx-swap="none">
         Retract
       </button>

@@ -8,6 +8,7 @@ from django.contrib.auth import get_user_model
 from django.db import connection
 
 from openbrain.brain.exceptions import ReviewActionRefused
+from openbrain.brain.return_to import review_next_query
 from openbrain.brain.services.entities import confirm_claim
 from openbrain.brain.services.mcp_reads import pending_reviews
 from openbrain.brain.services.reviews import (
@@ -269,7 +270,8 @@ def test_review_page_renders_claim_statement_excerpt_and_buttons(client, operato
 
     body = client.get("/review?surface=low_confidence_claims").content.decode()
 
-    assert f'href="/experience/{note}"' in body
+    next_query = review_next_query("low_confidence_claims")
+    assert f'href="/experience/{note}{next_query}"' in body
     assert "Ada joined Acme last spring" in body
     assert f"/review/low_confidence_claims/{cid}/confirm" in body
     assert f"/review/low_confidence_claims/{cid}/retract" in body
