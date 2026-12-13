@@ -23,6 +23,7 @@ from playwright.sync_api import expect
 from pytest_django.live_server_helper import LiveServer
 
 from openbrain.brain.db import brain_schema_present
+from openbrain.brain.return_to import review_next_query
 from openbrain.brain.services.reviews import propose_correction
 from openbrain.tests.e2e import brain_fixtures as bf
 
@@ -119,7 +120,8 @@ def test_apply_experience_delete_resolves_the_row(page, operator):
     expect(card.get_by_test_id("correction-target-excerpt")).to_contain_text(
         operator.token
     )
-    expect(card.locator(f'a[href="/experience/{eid}"]')).to_be_visible()
+    href = f"/experience/{eid}{review_next_query('proposed_corrections')}"
+    expect(card.locator(f'a[href="{href}"]')).to_be_visible()
 
     card.get_by_role("button", name="Apply").click()
 

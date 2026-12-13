@@ -11,7 +11,9 @@ member (viewer_id) — never the all-seeing null viewer the MCP service allows.
 import json
 import re
 import uuid
+from urllib.parse import urlencode
 
+from django.contrib import messages
 from django.http import (
     Http404,
     HttpResponse,
@@ -30,6 +32,12 @@ from openbrain.brain.exceptions import (
     NotOwner,
     ReviewActionRefused,
     Superseded,
+)
+from openbrain.brain.return_to import (
+    NOTICE_TAG,
+    retract_notice,
+    review_next_query,
+    safe_next,
 )
 from openbrain.brain.services.activity import get_activity
 from openbrain.brain.services.deletes import (
@@ -265,6 +273,7 @@ def review_inbox(request):
             "counts": counts,
             "total": counts["total"],
             "deferred": queue.get("merge_candidates_deferred", 0),
+            "note_next": review_next_query(active, request.GET.get("q")),
         },
     )
 
@@ -405,6 +414,7 @@ def review_action(request, surface, id, action):
         {
             "surface": surface,
             "item": item,
+            "note_next": review_next_query(surface),
             "surfaces": _tab_surfaces(counts),
             "review_pending_total": counts["total"],
             "inbox_zero": counts["total"] == 0,
@@ -555,6 +565,7 @@ def review_bulk_guesses(request):
             "checklist_if_left": CHECKLIST_IF_LEFT,
             "bulk": {**counts, "failed": counts["refused"] + counts["already_handled"]},
             "issues": issues,
+            "note_next": review_next_query("disambiguations", query),
             "surfaces": _tab_surfaces(pending),
             "review_pending_total": pending["total"],
             "inbox_zero": pending["total"] == 0,
@@ -681,7 +692,12 @@ def merge_evidence(request, id):
             "The review queue is available to the operator only."
         )
     evidence = merge_candidate_evidence(viewer_id(request), str(id))
-    return render(request, "brain/_review_evidence.html", {"evidence": evidence})
+    # Only the merge tab lazy-loads this partial, so its note links return there.
+    return render(
+        request,
+        "brain/_review_evidence.html",
+        {"evidence": evidence, "note_next": review_next_query("merge_candidates")},
+    )
 
 
 @brain_login_required
@@ -694,6 +710,9 @@ def experience_detail(request, id):
         raise Http404
     # Owner-only write controls; can_change_visibility is the owner predicate.
     detail["is_owner"] = detail["experience"]["can_change_visibility"]
+    # A note opened from /review carries the tab to return to after a retract (#160).
+    next_url = safe_next(request, request.GET.get("next"))
+    detail["next_query"] = "?" + urlencode({"next": next_url}) if next_url else ""
     return render(request, "brain/experience_detail.html", detail)
 
 
@@ -860,14 +879,7 @@ def experience_delete(request, id):
     experience_id = str(id)
 
     if request.method == "POST":
-        try:
-            soft_delete_experience(viewer, experience_id)
-        except ExperienceNotFound as exc:
-            raise Http404 from exc
-        except NotOwner:
-            return HttpResponseForbidden("Only the owner may delete this experience.")
-        # The row stays reachable, now with a deleted banner.
-        return _redirect(request, f"/experience/{experience_id}")
+        return _retract_and_redirect(request, viewer, experience_id)
 
     experience, denied = _owned_experience_or_deny(viewer, experience_id)
     if denied is not None:
@@ -879,8 +891,28 @@ def experience_delete(request, id):
             "experience": experience,
             "usage": get_usage(viewer, experience_id),
             "cascade": _retract_cascade(viewer, experience_id),
+            "next": safe_next(request, request.GET.get("next")),
         },
     )
+
+
+def _retract_and_redirect(request, viewer, experience_id):
+    """Retract one note, then return to the review tab it was opened from (#160)
+    with a notice, or else stay on the note, which now shows a retracted banner."""
+    next_url = safe_next(request, request.POST.get("next"))
+    detail = get_experience_detail(viewer, experience_id) if next_url else None
+    try:
+        result = soft_delete_experience(viewer, experience_id)
+    except ExperienceNotFound as exc:
+        raise Http404 from exc
+    except NotOwner:
+        return HttpResponseForbidden("Only the owner may delete this experience.")
+    if not next_url:
+        # The row stays reachable, now with a deleted banner.
+        return _redirect(request, f"/experience/{experience_id}")
+    content = detail["experience"]["content"] if detail else ""
+    messages.success(request, retract_notice(content, result), extra_tags=NOTICE_TAG)
+    return _redirect(request, next_url)
 
 
 def _retract_cascade(viewer, experience_id):

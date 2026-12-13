@@ -12,7 +12,7 @@
       <p class="has-text-weight-semibold is-size-7">{{ evidence.a.name|default:"(unknown)" }}</p>
       {% for exp in evidence.a.experiences %}
         <p class="is-size-7 mb-1" style="overflow-wrap:anywhere">
-          <a href="/experience/{{ exp.experience_id }}">{{ exp.content_excerpt|safe }}</a>
+          <a href="/experience/{{ exp.experience_id }}{{ note_next }}">{{ exp.content_excerpt|safe }}</a>
         </p>
       {% empty %}
         <p class="has-text-grey is-size-7">No readable examples.</p>
@@ -22,7 +22,7 @@
       <p class="has-text-weight-semibold is-size-7">{{ evidence.b.name|default:"(unknown)" }}</p>
       {% for exp in evidence.b.experiences %}
         <p class="is-size-7 mb-1" style="overflow-wrap:anywhere">
-          <a href="/experience/{{ exp.experience_id }}">{{ exp.content_excerpt|safe }}</a>
+          <a href="/experience/{{ exp.experience_id }}{{ note_next }}">{{ exp.content_excerpt|safe }}</a>
         </p>
       {% empty %}
         <p class="has-text-grey is-size-7">No readable examples.</p>

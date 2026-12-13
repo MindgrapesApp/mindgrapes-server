@@ -69,7 +69,7 @@
             <details class="is-size-7 guess-details">
               <summary class="has-text-grey">Source note{{ g.excerpts|length|pluralize }} and what ticking does</summary>
               {% for ex in g.excerpts %}
-                <blockquote class="my-1" data-testid="guess-excerpt"><a href="/experience/{{ ex.id }}">{{ ex.excerpt|truncatechars:280 }}</a></blockquote>
+                <blockquote class="my-1" data-testid="guess-excerpt"><a href="/experience/{{ ex.id }}{{ note_next }}">{{ ex.excerpt|truncatechars:280 }}</a></blockquote>
               {% empty %}
                 <p class="has-text-grey">No source note you can read.</p>
               {% endfor %}

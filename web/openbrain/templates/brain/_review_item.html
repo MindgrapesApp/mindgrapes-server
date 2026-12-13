@@ -85,7 +85,7 @@
           </p>
           {% if item.target_kind == "experience" %}
             <blockquote class="my-2" data-testid="correction-target-excerpt">
-              <a href="/experience/{{ item.target_id }}">{{ item.target_excerpt|default:"(note not found)"|truncatechars:280 }}</a>
+              <a href="/experience/{{ item.target_id }}{{ note_next }}">{{ item.target_excerpt|default:"(note not found)"|truncatechars:280 }}</a>
               {% if item.target_deleted %}<span class="tag is-warning is-light">already deleted</span>{% endif %}
             </blockquote>
           {% endif %}
@@ -141,7 +141,7 @@
           <p class="has-text-grey is-size-7">Inferred · confidence {{ item.confidence|floatformat:2 }}</p>
           {% if item.source_id %}
             <blockquote class="my-2" data-testid="claim-source-excerpt">
-              <a href="/experience/{{ item.source_id }}">{{ item.source_excerpt|truncatechars:280 }}</a>
+              <a href="/experience/{{ item.source_id }}{{ note_next }}">{{ item.source_excerpt|truncatechars:280 }}</a>
             </blockquote>
           {% endif %}
           {% include "brain/_review_guidance.html" %}

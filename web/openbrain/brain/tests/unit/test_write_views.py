@@ -423,3 +423,115 @@ def test_bulk_retract_post_without_csrf_token_is_403(member, schema_on, monkeypa
 
 def test_bulk_retract_requires_login(client):
     assert client.post("/experiences/retract", {"id": [ID]}).status_code == 302
+
+
+REVIEW_NEXT = "/review?surface=disambiguations&q=Acme"
+
+
+def _retract_ok(monkeypatch):
+    monkeypatch.setattr(
+        "openbrain.brain.views.get_experience_detail",
+        lambda v, i: _detail(is_owner=True),
+    )
+    monkeypatch.setattr(
+        "openbrain.brain.views.soft_delete_experience",
+        lambda v, i: {
+            "already_deleted": False,
+            "cancelled_guesses": ["t1", "t2"],
+            "retracted_claim_ids": ["c1"],
+        },
+    )
+
+
+def _notices(resp):
+    from django.contrib.messages import get_messages
+
+    return [str(m) for m in get_messages(resp.wsgi_request)]
+
+
+def test_delete_post_with_local_next_redirects_there_with_a_notice(
+    client, member, schema_on, monkeypatch
+):
+    client.force_login(member)
+    _retract_ok(monkeypatch)
+    resp = client.post(f"/experience/{ID}/delete", {"next": REVIEW_NEXT})
+    assert resp.status_code == 302
+    assert resp.url == REVIEW_NEXT
+    [notice] = _notices(resp)
+    assert "the original thought" in notice and "2 guesses" in notice
+
+
+def test_delete_post_htmx_with_local_next_sets_hx_redirect(
+    client, member, schema_on, monkeypatch
+):
+    client.force_login(member)
+    _retract_ok(monkeypatch)
+    resp = client.post(
+        f"/experience/{ID}/delete", {"next": REVIEW_NEXT}, HTTP_HX_REQUEST="true"
+    )
+    assert resp.status_code == 204
+    assert resp["HX-Redirect"] == REVIEW_NEXT
+
+
+@pytest.mark.parametrize("bad", ["https://evil.example/", "//evil.example"])
+def test_delete_post_with_off_site_next_stays_on_the_note(
+    client, member, schema_on, monkeypatch, bad
+):
+    client.force_login(member)
+    _retract_ok(monkeypatch)
+    resp = client.post(f"/experience/{ID}/delete", {"next": bad})
+    assert resp.url == f"/experience/{ID}"
+    assert _notices(resp) == []
+
+
+def test_delete_post_without_next_queues_no_notice(
+    client, member, schema_on, monkeypatch
+):
+    client.force_login(member)
+    _retract_ok(monkeypatch)
+    resp = client.post(f"/experience/{ID}/delete")
+    assert resp.url == f"/experience/{ID}"
+    assert _notices(resp) == []
+
+
+def test_detail_forwards_a_local_next_to_the_retract_modal(
+    client, member, schema_on, monkeypatch
+):
+    from urllib.parse import urlencode
+
+    client.force_login(member)
+    monkeypatch.setattr(
+        "openbrain.brain.views.get_experience_detail",
+        lambda v, i: _detail(is_owner=True),
+    )
+    body = client.get(f"/experience/{ID}", {"next": REVIEW_NEXT}).content.decode()
+    assert f"/experience/{ID}/delete?{urlencode({'next': REVIEW_NEXT})}" in body
+
+
+def test_detail_drops_an_off_site_next(client, member, schema_on, monkeypatch):
+    client.force_login(member)
+    monkeypatch.setattr(
+        "openbrain.brain.views.get_experience_detail",
+        lambda v, i: _detail(is_owner=True),
+    )
+    body = client.get(f"/experience/{ID}", {"next": "//evil.example"}).content.decode()
+    assert "evil.example" not in body
+
+
+def test_delete_modal_posts_the_next_it_was_given(
+    client, member, schema_on, monkeypatch
+):
+    client.force_login(member)
+    monkeypatch.setattr(
+        "openbrain.brain.views.get_experience_detail",
+        lambda v, i: _detail(is_owner=True),
+    )
+    monkeypatch.setattr("openbrain.brain.views.get_usage", lambda v, i: None)
+    monkeypatch.setattr(
+        "openbrain.brain.views.retract_preview", lambda v, ids: _preview(ids)
+    )
+    body = client.get(
+        f"/experience/{ID}/delete", {"next": REVIEW_NEXT}
+    ).content.decode()
+    assert 'data-testid="retract-next"' in body
+    assert 'value="/review?surface=disambiguations&amp;q=Acme"' in body

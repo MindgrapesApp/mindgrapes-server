@@ -26,6 +26,7 @@ from playwright.sync_api import expect
 from pytest_django.live_server_helper import LiveServer
 
 from openbrain.brain.db import brain_schema_present
+from openbrain.brain.return_to import review_next_query
 from openbrain.tests.e2e import brain_fixtures as bf
 
 pytestmark = [pytest.mark.e2e]
@@ -192,7 +193,8 @@ def test_looks_right_and_retract_resolve_low_confidence_claims(page, operator):
     keep = page.locator(f"#review-item-{confirm_cid}")
     drop = page.locator(f"#review-item-{retract_cid}")
     expect(keep.get_by_test_id("claim-statement")).to_contain_text(operator.token)
-    expect(keep.locator(f'a[href="/experience/{operator.note}"]')).to_be_visible()
+    href = f"/experience/{operator.note}{review_next_query('low_confidence_claims')}"
+    expect(keep.locator(f'a[href="{href}"]')).to_be_visible()
     expect(keep.get_by_test_id("review-if-skipped")).to_be_visible()
 
     keep.get_by_role("button", name=re.compile(r"^Looks right")).click()
