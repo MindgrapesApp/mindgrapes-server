@@ -48,11 +48,9 @@ def call_tool(monkeypatch):
     async def inline(fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    # FastMCP 4 sends sync handlers to a threadpool; keep them on this thread,
-    # which owns the connection. FastMCP 3 already runs them inline.
-    monkeypatch.setattr(
-        function_tool, "call_sync_fn_in_threadpool", inline, raising=False
-    )
+    # FastMCP sends sync handlers to a threadpool; keep them on this thread,
+    # which owns the connection.
+    monkeypatch.setattr(function_tool, "call_sync_fn_in_threadpool", inline)
     server = build_server()
 
     def call(name, args):
