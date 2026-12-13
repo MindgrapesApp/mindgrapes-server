@@ -505,8 +505,10 @@ def attach_entity_names(rows: list[dict], surface: str) -> list[dict]:
                        merged_into::text as merged_into
                   from brain.entities
                  where id = any(%s::uuid[])
+                    or id in (select merged_into from brain.entities
+                               where id = any(%s::uuid[]))
                 """,
-                [list(ids)],
+                [list(ids), list(ids)],
             )
             lookup = {row["id"]: row for row in dictfetchall(cursor)}
 
@@ -524,7 +526,8 @@ def attach_entity_names(rows: list[dict], surface: str) -> list[dict]:
     for row in rows:
         if surface == "merge_candidates":
             for side in ("entity_a", "entity_b"):
-                ent = lookup.get(row.get(side))
+                # Name a side merged elsewhere by its live entity (#167).
+                ent = lookup.get(_live_id(row.get(side))) or lookup.get(row.get(side))
                 row[f"{side}_name"] = ent["canonical_name"] if ent else None
                 row[f"{side}_kind"] = ent["kind"] if ent else None
                 row[f"{side}_count"] = counts.get(_live_id(row.get(side)), 0)
@@ -1246,10 +1249,11 @@ def resolve_merge_candidate(
     """Apply or dismiss a pending brain.merge_candidates row from the review UI.
 
     confirm merges the non-winner of the pair into winner_id via merge_entities
-    (which appends aliases, sets merged_into, stamps the candidate 'merged', and
-    audits). reject stamps the candidate 'kept_separate' without touching either
-    entity — a "no, keep them apart" decision, so like resolve_disambiguation it
-    writes no correction_event. A candidate that is no longer pending raises a
+    (which appends aliases, sets merged_into, and audits) and stamps the
+    candidate 'merged'. Each side is first followed to its live entity (#167).
+    reject stamps the candidate 'kept_separate' without touching either entity —
+    a "no, keep them apart" decision, so like resolve_disambiguation it writes
+    no correction_event. A candidate that is no longer pending raises a
     precise 'already <status>' error so the web layer can render an idempotent
     "already handled" partial instead of a 500.
     """
@@ -1262,6 +1266,7 @@ def resolve_merge_candidate(
         cursor.execute(
             f"""
             select mc.entity_a::text as entity_a, mc.entity_b::text as entity_b,
+                   {_LIVE_A}::text as live_a, {_LIVE_B}::text as live_b,
                    mc.status, ({DECIDED_MERGE_SQL}) as decided
               from brain.merge_candidates mc
               join brain.entities ea on ea.id = mc.entity_a
@@ -1306,20 +1311,33 @@ def resolve_merge_candidate(
             )
         return {"id": candidate_id, "decision": "reject", "status": "kept_separate"}
 
-    pair = {candidate["entity_a"], candidate["entity_b"]}
-    if winner_id not in pair:
+    # A side may have been merged elsewhere since the pair was raised (#167):
+    # the merge acts on each side's live entity, and winner_id may name either
+    # the side the card was built from or that side's live entity.
+    live_a, live_b = candidate["live_a"], candidate["live_b"]
+    if winner_id in (candidate["entity_a"], live_a):
+        winner_id, loser_id = live_a, live_b
+    elif winner_id in (candidate["entity_b"], live_b):
+        winner_id, loser_id = live_b, live_a
+    else:
         raise ReviewActionRefused(
             "resolve_merge_candidate: winner_id must be one of the candidate's two "
             "entities",
             code="invalid_winner",
         )
-    loser_id = (pair - {winner_id}).pop()
-    # merge_entities is atomic and stamps the merge_candidates row 'merged' itself;
-    # any refusal (kind mismatch, a side merged elsewhere) leaves the row pending.
+    # One transaction: merge_entities stamps only the row naming exactly these
+    # two ids, so this row is stamped here. Any refusal (kind mismatch) rolls
+    # both back and leaves the row pending.
     try:
-        outcome = entities.merge_entities(
-            loser_id, winner_id, reason=reason, created_by=created_by
-        )
+        with transaction.atomic(), brain_cursor() as cursor:
+            outcome = entities.merge_entities_on_cursor(
+                cursor, loser_id, winner_id, reason=reason, created_by=created_by
+            )
+            cursor.execute(
+                "update brain.merge_candidates set status = 'merged', "
+                "resolved_at = now() where id = %s::uuid and status = 'pending'",
+                [candidate_id],
+            )
     except ValueError as exc:
         raise _refusal(exc) from exc
     return {
