@@ -17,6 +17,7 @@ import pytest
 from django.db import connection
 
 from openbrain.brain.services.activity import get_activity
+from openbrain.brain.services.entities import retire_entity, unretire_entity
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("brain_write_txn")]
 
@@ -161,6 +162,24 @@ def test_merge_event_links_source_and_survivor():
     assert ev["target"]["label"] == "Acme"
     assert ev["secondary"]["href"] == f"/entity/{winner}"
     assert ev["secondary"]["label"] == "Acme Inc"
+
+
+def test_retire_and_unretire_rows_are_typed_and_link_the_entity():
+    # #128 S2: real rows from the services, so the formatter meets their payloads.
+    entity = _seed_entity("Zqretired activity org")
+    retired = retire_entity(entity, reason="junk", created_by="mcp:retire_entity")
+    unretired = unretire_entity(entity, created_by="mcp:unretire_entity")
+
+    page = get_activity(100, 0)
+    retire_ev = _event(page, retired["correction_event_id"])
+    unretire_ev = _event(page, unretired["correction_event_id"])
+
+    assert retire_ev["change_type"] == "retire"
+    assert unretire_ev["change_type"] == "unretire"
+    for ev in (retire_ev, unretire_ev):
+        assert ev["target"]["href"] == f"/entity/{entity}"
+        assert ev["target"]["label"] == "Zqretired activity org"
+        assert ev["has_diff"] is True
 
 
 def test_events_ordered_newest_first():

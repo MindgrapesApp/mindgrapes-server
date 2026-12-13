@@ -8,6 +8,7 @@ from openbrain.brain.services.review_guidance import (
     disambiguation_guidance,
     low_confidence_guidance,
     merge_guidance,
+    retire_action,
 )
 
 BIND_OPTIONS = [
@@ -139,3 +140,16 @@ def test_checklist_ticked_line_counts_a_group():
         {"surface": "Elite", "guessed_name": "Elite Dangerous"}, 3
     )
     assert "3" in lines["ticked"]
+
+
+def test_retire_action_says_nothing_depends_only_when_both_counts_are_zero():
+    empty = retire_action("Ada", 0, 0)
+    noted = retire_action("Ada", 2, 0)
+    claimed = retire_action("Ada", 0, 5)
+
+    assert {empty[1], noted[1], claimed[1]} == {"retire"}
+    assert empty[0] not in (noted[0], claimed[0])
+    assert "2" in noted[0]
+    assert "5" in claimed[0]
+    assert "Ada" in empty[0]
+    assert all(effect for _, _, effect in (empty, noted, claimed))

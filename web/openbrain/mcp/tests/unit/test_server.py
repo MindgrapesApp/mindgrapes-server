@@ -515,6 +515,8 @@ def test_all_tools_and_resources_registered():
         "retract_claim",
         "split_entity",
         "unmerge_entity",
+        "retire_entity",
+        "unretire_entity",
         "resolve_entity",
         "recall_recent",
         "who_was_at",
@@ -1004,6 +1006,7 @@ def test_review_queue_how_names_real_tools_with_valid_args(monkeypatch):
         "resolve_disambiguation",
         "resolve_correction",
         "split_entity",
+        "retire_entity",
     }
     for how in calls:
         schema = tools[how["tool"]]

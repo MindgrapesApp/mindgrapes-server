@@ -48,3 +48,15 @@ class EntityMerged(ValueError):
         super().__init__(message)
         self.entity_id = entity_id
         self.merged_into = merged_into
+
+
+class EntityRetired(ValueError):
+    """The entity a write names is retired (retired_at is set, #128).
+
+    Merge and split refuse a retired side or target; reviews map it to the
+    entity_retired refusal code. Un-retire it first.
+    """
+
+    def __init__(self, message: str, *, entity_id: str):
+        super().__init__(message)
+        self.entity_id = entity_id

@@ -11,7 +11,7 @@ from openbrain.mcp.serialization import serialize
 
 
 def register_entity_tools(mcp) -> None:
-    """Register merge/rename/retract/split/unmerge/resolve_entity + recall tools."""
+    """Register merge/rename/retract/split/unmerge/retire/resolve_entity + recall tools."""
 
     @mcp.tool(
         name="merge_entities",
@@ -23,7 +23,7 @@ def register_entity_tools(mcp) -> None:
     @_guarded
     def merge_entities(
         loser_id: Annotated[
-            str, Field(description="UUID of the duplicate entity to retire.")
+            str, Field(description="UUID of the duplicate entity to fold in.")
         ],
         winner_id: Annotated[str, Field(description="UUID of the canonical survivor.")],
         reason: Annotated[
@@ -122,6 +122,8 @@ def register_entity_tools(mcp) -> None:
     ) -> dict:
         return serialize(entities.unmerge_entity(entity_id, reason=reason))
 
+    _register_retire_tools(mcp)
+
     @mcp.tool(
         name="resolve_entity",
         title=annotations.TITLES["resolve_entity"],
@@ -213,3 +215,49 @@ def register_entity_tools(mcp) -> None:
                 entity_id, max_hops=max_hops, min_confidence=min_confidence
             )
         )
+
+
+def _register_retire_tools(mcp) -> None:
+    """Register retire_entity and unretire_entity (#128 S2)."""
+
+    @mcp.tool(
+        name="retire_entity",
+        title=annotations.TITLES["retire_entity"],
+        description=descriptions.RETIRE_ENTITY,
+        annotations=annotations.WRITE_DESTRUCTIVE,
+        output_schema=schemas.RetireEntityResult.model_json_schema(),
+    )
+    @_guarded
+    def retire_entity(
+        entity_id: Annotated[
+            str, Field(description="UUID of the entity that is not a real thing.")
+        ],
+        reason: Annotated[
+            str | None, Field(description="Why it is junk (audit trail).")
+        ] = None,
+        dry_run: Annotated[
+            bool,
+            Field(
+                description="Return what retire would hide and close; write nothing."
+            ),
+        ] = False,
+    ) -> dict:
+        return serialize(
+            entities.retire_entity(entity_id, reason=reason, dry_run=dry_run)
+        )
+
+    @mcp.tool(
+        name="unretire_entity",
+        title=annotations.TITLES["unretire_entity"],
+        description=descriptions.UNRETIRE_ENTITY,
+        annotations=annotations.WRITE_DESTRUCTIVE,
+        output_schema=schemas.UnretireEntityResult.model_json_schema(),
+    )
+    @_guarded
+    def unretire_entity(
+        entity_id: Annotated[str, Field(description="UUID of the retired entity.")],
+        reason: Annotated[
+            str | None, Field(description="Why the retire was wrong (audit trail).")
+        ] = None,
+    ) -> dict:
+        return serialize(entities.unretire_entity(entity_id, reason=reason))

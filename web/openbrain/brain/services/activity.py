@@ -72,6 +72,8 @@ _CHANGE_TYPES = {
     "split": ("Split", "is-primary is-light"),
     "forget": ("Forgotten", "is-danger is-light"),
     "keep_apart": ("Kept apart", "is-link is-light"),
+    "retire": ("Retired", "is-danger is-light"),
+    "unretire": ("Unretired", "is-link is-light"),
 }
 
 
@@ -120,6 +122,9 @@ def _entity_change_type(keys: set, after: dict) -> str:
         return "forget"
     if "kept_apart_from" in keys:
         return "keep_apart"
+    # retire / unretire (#128 S2): tested before canonical_name, like forget.
+    if "retired_at" in keys:
+        return "unretire" if after.get("retired_at") is None else "retire"
     if "merged_into" in keys:
         return "unmerge" if after.get("merged_into") is None else "merge"
     if "experience_ids" in keys:

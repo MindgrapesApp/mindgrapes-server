@@ -58,9 +58,40 @@ def test_merge_brief_names_both_sides_and_offers_a_merge_per_winner():
             "tool": "resolve_merge_candidate",
             "args": {"id": "mc-1", "decision": "keep_separate"},
         },
+        {
+            "tool": "retire_entity",
+            "args": {"entity_id": "ea", "reason": review_briefs.RETIRE_REASON},
+        },
+        {
+            "tool": "retire_entity",
+            "args": {"entity_id": "eb", "reason": review_briefs.RETIRE_REASON},
+        },
     ]
     assert brief["entity_b_notes"] == 4
     assert (brief["stakes_notes"], brief["stakes_claims"]) == (5, 2)
+
+
+def test_merge_brief_retire_choices_name_each_live_side_and_its_counts():
+    # #128 S2: side b was merged elsewhere (#167), so its retire acts on the live id.
+    row = {
+        **MERGE_ROW,
+        "entity_a_name": "Ada Lovelace",
+        "entity_b_name": "Ada",
+        "entity_a_live_id": "ea",
+        "entity_b_live_id": "eb-live",
+        "entity_a_live_notes": 7,
+        "entity_b_live_notes": 0,
+        "entity_a_claims": 3,
+        "entity_b_claims": 0,
+    }
+    brief = review_briefs.merge_brief(row)
+
+    retires = [c for c in brief["choices"] if c["how"]["tool"] == "retire_entity"]
+    assert [c["how"]["args"]["entity_id"] for c in retires] == ["ea", "eb-live"]
+    assert "7" in retires[0]["label"] and "3" in retires[0]["label"]
+    assert all(c["note"] for c in retires)
+    assert (brief["entity_a_live_notes"], brief["entity_a_claims"]) == (7, 3)
+    assert (brief["entity_b_live_notes"], brief["entity_b_claims"]) == (0, 0)
 
 
 def test_low_confidence_brief_offers_confirm_and_retract_tools():

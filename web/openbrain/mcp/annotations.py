@@ -49,6 +49,8 @@ TITLES = {
     "retract_claim": "Retract Claim",
     "split_entity": "Split Entity",
     "unmerge_entity": "Unmerge Entity",
+    "retire_entity": "Retire Entity",
+    "unretire_entity": "Unretire Entity",
     "update_experience": "Update Experience",
     "recall_recent": "Recall Recent",
     "who_was_at": "Who Was At",

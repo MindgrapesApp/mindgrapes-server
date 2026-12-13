@@ -31,6 +31,7 @@ from django.db import transaction
 from openbrain.brain.auth import can_edit_visibility, can_viewer_read
 from openbrain.brain.db import brain_cursor, dictfetchall, record_correction
 from openbrain.brain.exceptions import ExperienceNotFound, NotOwner, Superseded
+from openbrain.brain.liveness import VISIBLE_CLAIM_SQL
 
 _SELECT_SQL = """
     select owner, visibility::text as visibility, deleted_at
@@ -77,13 +78,54 @@ _CASCADE_CLAIMS_SQL = """
      order by subj.canonical_name, s.predicate, s.id
 """
 
+
+def orphaned_root_sql(
+    root: str, excluded_notes: str | None, excluded_claims: str
+) -> str:
+    """SQL boolean: the root entity is left with no live mention and no live claim.
+
+    The husk rule (#143 S4), shared by the retract cascade (#147) and retire
+    (#128 S2). root is a SQL expression naming a root entity id. A mention counts
+    when its note is live and not in excluded_notes (a subquery of note ids, or
+    None for no exclusion). A claim counts when it is not retracted, not in
+    excluded_claims (a subquery of claim ids), and visible: a claim to a retired
+    entity is hidden, so it is no live link. Mentions and claims roll up over
+    merged_into, which is one level deep (init/23).
+    """
+    notes_leg = (
+        f"and orm.experience_id not in ({excluded_notes})" if excluded_notes else ""
+    )
+    return f"""(
+           not exists (
+               select 1
+                 from brain.mentions orm
+                 join brain.entities ore on ore.id = orm.entity_id
+                 join brain.experiences orx on orx.id = orm.experience_id
+                where coalesce(ore.merged_into, ore.id) = {root}
+                  {notes_leg}
+                  and orx.deleted_at is null
+                  and orx.superseded_by is null
+           )
+           and not exists (
+               select 1
+                 from brain.entities orn
+                 join brain.claims orc
+                   on orc.subject_id = orn.id or orc.object_entity_id = orn.id
+                where (orn.id = {root} or orn.merged_into = {root})
+                  and orc.polarity <> 'retracted'
+                  and orc.id not in ({excluded_claims})
+                  and {VISIBLE_CLAIM_SQL.format(claim="orc")}
+           ))"""
+
+
 # Live entities the batch touches: mentioned by a batch note, or the subject or
 # object of a claim a batch note sources (a claim-pass guess binds a claim and
 # writes no mention). Merged losers roll up to their live entity (merged_into is
-# one level deep per init/23). Orphaned follows the husk rule (#143 S4) as it
-# will stand after the retract: no live mention from a note outside the batch,
-# and no live claim left once the batch's claims are retracted.
-_CASCADE_ENTITIES_SQL = """
+# one level deep per init/23); a root already retired (#128) is left out.
+# Orphaned follows the husk rule (orphaned_root_sql) as it will stand after the
+# retract: no live mention from a note outside the batch, and no live claim left
+# once the batch's claims are retracted.
+_CASCADE_ENTITIES_SQL = f"""
     with sel as (select unnest(%(ids)s::uuid[]) as id),
     retracting as (
         select c.id
@@ -114,27 +156,11 @@ _CASCADE_ENTITIES_SQL = """
          where cs.experience_id in (select id from sel)
     )
     select r.id::text as entity_id, r.canonical_name as name, r.kind::text as kind,
-           not exists (
-               select 1
-                 from brain.mentions m2
-                 join brain.entities e2 on e2.id = m2.entity_id
-                 join brain.experiences x on x.id = m2.experience_id
-                where coalesce(e2.merged_into, e2.id) = r.id
-                  and m2.experience_id not in (select id from sel)
-                  and x.deleted_at is null
-                  and x.superseded_by is null
-           )
-           and not exists (
-               select 1
-                 from brain.entities x
-                 join brain.claims c
-                   on c.subject_id = x.id or c.object_entity_id = x.id
-                where (x.id = r.id or x.merged_into = r.id)
-                  and c.polarity <> 'retracted'
-                  and c.id not in (select id from retracting)
-           ) as orphaned
+           {orphaned_root_sql("r.id", "select id from sel", "select id from retracting")}
+           as orphaned
       from touched t
       join brain.entities r on r.id = t.root
+     where r.retired_at is null
      order by r.canonical_name, r.id
 """
 

@@ -31,6 +31,11 @@ from openbrain.brain.services.mcp_reads import pending_reviews
 
 EXCERPT_CHARS = 200
 RETRACT_REASON = "Marked wrong during review."
+RETIRE_REASON = "Retired during review: not a real thing."
+RETIRE_NOTE = (
+    "Call retire_entity with dry_run=true first: it writes nothing and lists the "
+    "entities this would leave with no live link (orphans)."
+)
 PAGE_ONLY = "No MCP tool does this; the owner can do it on the /review page."
 
 
@@ -96,6 +101,24 @@ def merge_brief(row: dict) -> dict:
             {"id": row["id"], "decision": "keep_separate"},
         )
     )
+    for key, name in (("entity_a", a), ("entity_b", b)):
+        label, _, effect = review_guidance.retire_action(
+            name,
+            row.get(f"{key}_live_notes") or 0,
+            row.get(f"{key}_claims") or 0,
+        )
+        choices.append(
+            _choice(
+                label,
+                effect,
+                "retire_entity",
+                {
+                    "entity_id": row.get(f"{key}_live_id") or row.get(key),
+                    "reason": RETIRE_REASON,
+                },
+                RETIRE_NOTE,
+            )
+        )
     return {
         "summary": (
             f"Are {side(a, row.get('entity_a_kind'), a_notes)} and "
@@ -113,6 +136,10 @@ def merge_brief(row: dict) -> dict:
         "entity_b_notes": b_notes,
         "stakes_notes": stakes_notes,
         "stakes_claims": stakes_claims,
+        "entity_a_claims": row.get("entity_a_claims") or 0,
+        "entity_b_claims": row.get("entity_b_claims") or 0,
+        "entity_a_live_notes": row.get("entity_a_live_notes") or 0,
+        "entity_b_live_notes": row.get("entity_b_live_notes") or 0,
     }
 
 
