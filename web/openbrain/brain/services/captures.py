@@ -2,6 +2,7 @@
 # ABOUTME: Picks the bare vs structured path, embeds before the txn, returns the MCP structuredContent dict.
 
 
+import httpx
 from django.conf import settings
 from django.db import transaction
 from django.utils.module_loading import import_string
@@ -14,7 +15,8 @@ from openbrain.brain.db import (
     to_vector_literal,
     write_experience,
 )
-from openbrain.brain.embeddings import embed_query
+from openbrain.brain.embeddings import EmbeddingError, embed_query
+from openbrain.brain.extraction.metadata import _FALLBACK as _FALLBACK_METADATA
 from openbrain.brain.services.entity_resolver import (
     link_mention,
     resolve_or_create_entity,
@@ -28,6 +30,30 @@ from openbrain.brain.services.reviews import open_provisional_binding_on_cursor
 # lat/lng (#43) are nullable geolocation columns: null when the caller gave neither
 # params nor usable EXIF, and never an error.
 _DEFAULT_SOURCE_KIND = "manual"
+
+
+def _embed_or_none(content, embedding) -> str | None:
+    """The row's vector literal, or None when the embeddings provider failed (#74).
+
+    The alternative to a null-embedding row is no row: the experience is still
+    listed and lexically searchable, and the consolidation worker fills the vector
+    in before it extracts claims. The edit path deliberately keeps aborting instead.
+    """
+    if embedding is not None:
+        return to_vector_literal(embedding)
+    try:
+        return to_vector_literal(embed_query(content))
+    except EmbeddingError:
+        return None
+
+
+def _metadata_or_fallback(content) -> dict:
+    # A transport failure (DNS, timeout) must not lose the capture (#74); the
+    # neutral fallback is what an unparseable response already gets.
+    try:
+        return import_string(settings.BRAIN_METADATA_FN)(content)
+    except httpx.HTTPError:
+        return dict(_FALLBACK_METADATA)
 
 
 class _IdempotentReplay(Exception):
@@ -87,8 +113,9 @@ def capture(
     Bare form (just content) embeds + runs LLM metadata extraction. Structured
     form (any of occurred_at / participants / predicate_hints / source_kind /
     source_ref) skips metadata extraction and resolves participants to entities.
-    The embedding (and bare-path metadata) is computed BEFORE the transaction, so
-    an OpenRouter failure aborts with no partial write.
+    The embedding (and bare-path metadata) is computed BEFORE the transaction. An
+    OpenRouter failure on either no longer aborts (#74): the row is written with a
+    null embedding (result carries `embedding_pending: true`) or fallback metadata.
 
     `client` names who wrote the row and lands in metadata.source — a different
     axis from source_kind, which says how the content was acquired. Callers are
@@ -171,10 +198,8 @@ def _bare_capture(
         if existing is not None:
             return existing
 
-    embedding_lit = to_vector_literal(
-        embedding if embedding is not None else embed_query(content)
-    )
-    metadata = import_string(settings.BRAIN_METADATA_FN)(content)
+    embedding_lit = _embed_or_none(content, embedding)
+    metadata = _metadata_or_fallback(content)
     full_metadata = {**metadata, "source": client, **(metadata_extra or {})}
 
     try:
@@ -199,6 +224,8 @@ def _bare_capture(
                 "metadata": full_metadata,
                 **(response_extra or {}),
             }
+            if embedding_lit is None:
+                result["embedding_pending"] = True
             # Phase 2: claim (owner, key) atomically with the experience. Zero rows
             # means a concurrent racer won — roll this txn back and replay theirs.
             if idempotency_key and not claim_idempotent(
@@ -250,9 +277,7 @@ def _structured_capture(
     hints = predicate_hints or []
     people_names = [p["name"] for p in parts]
 
-    embedding_lit = to_vector_literal(
-        embedding if embedding is not None else embed_query(content)
-    )
+    embedding_lit = _embed_or_none(content, embedding)
 
     # Row metadata: predicate_hints stashed only when non-empty so
     # the consolidation worker can use them as anchors.
@@ -295,6 +320,8 @@ def _structured_capture(
                 "claims_pending": True,
                 **(response_extra or {}),
             }
+            if embedding_lit is None:
+                result["embedding_pending"] = True
             # Phase 2: claim (owner, key) atomically with the experience; a zero-row
             # conflict means a concurrent racer won — roll back and replay theirs.
             if idempotency_key and not claim_idempotent(

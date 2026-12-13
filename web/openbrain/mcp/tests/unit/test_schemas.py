@@ -312,3 +312,17 @@ def test_review_queue_items_keep_brief_fields():
         "required"
     ]
     assert set(required) == {"token", "question", "options", "created_at"}
+
+
+def test_capture_result_embedding_pending_omitted_unless_set():
+    from openbrain.mcp.schemas import CaptureThoughtResult
+
+    normal = CaptureThoughtResult(
+        experience_id="e1", is_structured=False, metadata={}
+    ).model_dump(exclude_none=True)
+    assert "embedding_pending" not in normal
+
+    degraded = CaptureThoughtResult(
+        experience_id="e1", is_structured=False, metadata={}, embedding_pending=True
+    ).model_dump(exclude_none=True)
+    assert degraded["embedding_pending"] is True

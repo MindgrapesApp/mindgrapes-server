@@ -11,12 +11,15 @@ Requires the dev stack up (make dev-up); run via make dev-test-integration.
 
 import uuid
 
+import httpx
 import pytest
 from django.db import connection
 from django.test import override_settings
 
 from openbrain.brain.embeddings import EmbeddingError
+from openbrain.brain.extraction.metadata import _FALLBACK as FALLBACK_METADATA
 from openbrain.brain.services.captures import capture
+from openbrain.brain.services.mcp_reads import list_thoughts
 from openbrain.brain.services.reviews import resolve_disambiguation, review_queue
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("brain_write_txn")]
@@ -214,14 +217,108 @@ def test_structured_capture_invalid_entity_id_raises_and_rolls_back():
         )
 
 
+@override_settings(
+    BRAIN_EMBED_FN=f"{_MOD}._embed_boom", BRAIN_METADATA_FN=f"{_MOD}._metadata"
+)
+def test_capture_embedding_failure_writes_row_with_null_embedding():
+    """#74: an embeddings outage no longer loses the capture.
+
+    This replaced test_capture_embedding_failure_writes_nothing, which pinned the
+    old all-or-nothing policy. The policy changed for capture only; the edit path
+    still aborts before its transaction (test_write_views.py).
+    """
+    marker = f"null-embed-{uuid.uuid4().hex}"
+    result = capture(content=marker, owner=OWNER, account_id="household")
+
+    assert result["embedding_pending"] is True
+    assert (
+        _scalar(
+            "select count(*) from brain.experiences "
+            "where content=%s and embedding is null and consolidation_status = 'pending'",
+            [marker],
+        )
+        == 1
+    )
+
+
+@override_settings(
+    BRAIN_EMBED_FN=f"{_MOD}._embed", BRAIN_METADATA_FN=f"{_MOD}._metadata"
+)
+def test_capture_with_working_embeddings_omits_embedding_pending():
+    result = capture(content="embedded fine", owner=OWNER, account_id="household")
+    assert "embedding_pending" not in result
+
+
 @override_settings(BRAIN_EMBED_FN=f"{_MOD}._embed_boom")
-def test_capture_embedding_failure_writes_nothing():
-    marker = f"no-write-{uuid.uuid4().hex}"
-    with pytest.raises(EmbeddingError):
-        capture(content=marker, owner=OWNER, account_id="household")
+def test_structured_capture_embedding_failure_still_resolves_participants():
+    name = _unique_name("Nullvec")
+    ent_id = _seed_person(name)
+    marker = f"structured-null-embed-{uuid.uuid4().hex}"
+
+    result = capture(
+        content=marker,
+        owner=OWNER,
+        account_id="household",
+        participants=[{"name": name}],
+    )
+
+    assert result["embedding_pending"] is True
+    eid = result["experience_id"]
+    assert (
+        _scalar(
+            "select embedding is null from brain.experiences where id=%s::uuid", [eid]
+        )
+        is True
+    )
+    # The exact-name entity still wins through the name channels with no context
+    # vector, and the mention commits with the experience.
+    assert [e["entity_id"] for e in result["extracted_entities"]] == [ent_id]
+    assert (
+        _scalar(
+            "select count(*) from brain.mentions "
+            "where experience_id=%s::uuid and entity_id=%s::uuid",
+            [eid, ent_id],
+        )
+        == 1
+    )
+
+
+@override_settings(
+    BRAIN_EMBED_FN=f"{_MOD}._embed_boom", BRAIN_METADATA_FN=f"{_MOD}._metadata"
+)
+def test_null_embedding_capture_is_found_by_list_and_lexical_search():
+    marker = f"lexicalonly{uuid.uuid4().hex}"
+    eid = capture(content=marker, owner=OWNER, account_id="household")[
+        "experience_id"
+    ]
+
+    assert marker in [r["content"] for r in list_thoughts(OWNER, limit=5)]
+    with connection.cursor() as cur:
+        cur.execute(
+            "select id::text from brain.match_brain_hybrid("
+            "%s, null::vector, 10, '{}'::jsonb, 0.0, null, %s)",
+            [marker, OWNER],
+        )
+        assert eid in [row[0] for row in cur.fetchall()]
+
+
+def _metadata_transport_error(_text):
+    raise httpx.ConnectError("[Errno -5] No address associated with hostname")
+
+
+@override_settings(
+    BRAIN_EMBED_FN=f"{_MOD}._embed_boom",
+    BRAIN_METADATA_FN=f"{_MOD}._metadata_transport_error",
+)
+def test_bare_capture_metadata_transport_error_writes_row_with_fallback_metadata():
+    marker = f"no-dns-{uuid.uuid4().hex}"
+    result = capture(content=marker, owner=OWNER, account_id="household")
+
+    assert result["metadata"]["type"] == FALLBACK_METADATA["type"]
+    assert result["metadata"]["source"] == "mcp"
     assert (
         _scalar("select count(*) from brain.experiences where content=%s", [marker])
-        == 0
+        == 1
     )
 
 

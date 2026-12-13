@@ -93,7 +93,7 @@ On empty result: N/A (this is a write).
 Cost: medium (one embedding call + bare form runs a synchronous LLM metadata extraction; structured form is faster).
 Idempotent: no (each call writes a new experience).
 Reversible: partially — content is immutable by spec, but occurred_at/metadata/source_ref can be edited via update_experience, inferred claims can be retracted via retract_claim, and a provisional participant bind is reconciled via resolve_disambiguation.
-Side effects: writes brain.experiences (legacy public.thoughts is now a view that reflects this row, stamped with owner + visibility), links brain.mentions, opens a brain.disambiguations row per provisional bind, enqueues async claim extraction."""
+Side effects: writes brain.experiences (legacy public.thoughts is now a view that reflects this row, stamped with owner + visibility), links brain.mentions, opens a brain.disambiguations row per provisional bind, enqueues async claim extraction. If the embeddings provider is unreachable the experience is still written, with a null embedding and `embedding_pending: true` in the result; the consolidation worker fills the embedding in before extracting claims, and until then the row is missing only from the vector channel of search_thoughts (list_thoughts and lexical matching still find it). If bare-form metadata extraction is unreachable, the row gets neutral fallback metadata."""
 
 MERGE_ENTITIES = """Soft-merge a duplicate (loser) entity into the canonical (winner) entity. The loser's canonical_name and aliases are appended to the winner's aliases; loser.merged_into points at winner so existing claims and mentions follow the merge pointer at read time.
 

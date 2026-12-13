@@ -223,6 +223,9 @@ class CaptureThoughtResult(BaseModel):
     # capture had no borderline participant.
     needs_disambiguation: list[NeedsDisambiguation] | None = None
     claims_pending: bool | None = None
+    # Set only when the embeddings provider failed (#74): the row was written with
+    # a null embedding that the consolidation worker fills in later.
+    embedding_pending: bool | None = None
 
 
 # ---------------------------------------------------------------------------
