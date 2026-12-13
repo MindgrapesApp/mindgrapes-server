@@ -523,6 +523,7 @@ def test_all_tools_and_resources_registered():
         "review_queue",
         "propose_correction",
         "resolve_correction",
+        "resolve_merge_candidate",
         "request_disambiguation",
         "resolve_disambiguation",
         "update_experience",
@@ -1122,3 +1123,37 @@ def test_capture_thought_passes_embedding_pending_through(monkeypatch):
             return await c.call_tool("capture_thought", {"content": "x"})
 
     assert _run(go()).structured_content["embedding_pending"] is True
+
+
+@pytest.mark.parametrize(
+    ("decision", "service_decision", "winner"),
+    [("merge", "confirm", "w1"), ("keep_separate", "reject", None)],
+)
+def test_resolve_merge_candidate_maps_decision(
+    monkeypatch, decision, service_decision, winner
+):
+    captured = {}
+
+    def fake(candidate_id, decision, **kw):
+        captured.update(id=candidate_id, decision=decision, **kw)
+        return {
+            "id": candidate_id,
+            "decision": decision,
+            "status": "merged" if decision == "confirm" else "kept_separate",
+        }
+
+    monkeypatch.setattr(reviews, "resolve_merge_candidate", fake)
+    server = build_server()
+
+    async def go():
+        async with Client(server) as c:
+            return await c.call_tool(
+                "resolve_merge_candidate",
+                {"id": "m1", "decision": decision, "winner_id": "w1"},
+            )
+
+    _run(go())
+    assert captured["id"] == "m1"
+    assert captured["decision"] == service_decision
+    assert captured["winner_id"] == winner
+    assert captured["created_by"] == "mcp:resolve_merge_candidate"

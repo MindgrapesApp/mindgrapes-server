@@ -97,6 +97,51 @@ def register_review_tools(mcp) -> None:
         )
 
     @mcp.tool(
+        name="resolve_merge_candidate",
+        title=annotations.TITLES["resolve_merge_candidate"],
+        description=descriptions.RESOLVE_MERGE_CANDIDATE,
+        annotations=annotations.WRITE_DESTRUCTIVE,
+        output_schema=schemas.ResolveMergeCandidateResult.model_json_schema(),
+    )
+    @_guarded
+    def resolve_merge_candidate(
+        id: Annotated[
+            str, Field(description="UUID of the brain.merge_candidates row.")
+        ],
+        decision: Annotated[
+            Literal["merge", "keep_separate"],
+            Field(
+                description="merge folds the pair into winner_id; keep_separate "
+                "stamps the pair as different things."
+            ),
+        ],
+        winner_id: Annotated[
+            str | None,
+            Field(description="On merge: which of the pair's two entities survives."),
+        ] = None,
+        reason: str | None = None,
+    ) -> dict:
+        if decision == "merge":
+            return serialize(
+                reviews.resolve_merge_candidate(
+                    id,
+                    "confirm",
+                    winner_id=winner_id,
+                    reason=reason,
+                    created_by="mcp:resolve_merge_candidate",
+                )
+            )
+        return serialize(
+            reviews.resolve_merge_candidate(
+                id,
+                "reject",
+                winner_id=None,
+                reason=reason,
+                created_by="mcp:resolve_merge_candidate",
+            )
+        )
+
+    @mcp.tool(
         name="request_disambiguation",
         title=annotations.TITLES["request_disambiguation"],
         description=descriptions.REQUEST_DISAMBIGUATION,

@@ -1,0 +1,152 @@
+# ABOUTME: Integration tests for the MCP review actions (#164): resolve_merge_candidate and
+# ABOUTME: confirm_claim, called through the real server against the dev Postgres.
+import uuid
+
+import pytest
+from django.db import connection
+from fastmcp.exceptions import ToolError
+
+from openbrain.brain.services.reviews import review_queue
+
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("brain_write_txn")]
+
+_VEC = "[" + ",".join(["0.03"] * 1536) + "]"
+
+
+def _id():
+    return str(uuid.uuid4())
+
+
+def _one(sql, params):
+    with connection.cursor() as cur:
+        cur.execute(sql, params)
+        row = cur.fetchone()
+        return row[0] if row else None
+
+
+def _entity(name, kind="person"):
+    eid = _id()
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.entities (id, kind, canonical_name) "
+            "values (%s::uuid, %s::brain.entity_kind, %s)",
+            [eid, kind, name],
+        )
+    return eid
+
+
+def _note(content="a review action source note"):
+    eid = _id()
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.experiences (id, content, embedding, owner, visibility) "
+            "values (%s::uuid, %s, %s::vector, 'itest', 'private')",
+            [eid, content, _VEC],
+        )
+    return eid
+
+
+def _mention(note, entity, surface):
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.mentions (experience_id, entity_id, surface_form, field) "
+            "values (%s::uuid, %s::uuid, %s, 'people')",
+            [note, entity, surface],
+        )
+
+
+def _pair():
+    """Two mentioned people and a pending candidate for them; review_queue lists it."""
+    tag = _id()[:8]
+    a = _entity(f"Grace Hopper {tag}")
+    b = _entity(f"Grace {tag}")
+    _mention(_note(), a, "Grace Hopper")
+    _mention(_note(), b, "Grace")
+    lo, hi = sorted([a, b])
+    mid = _id()
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.merge_candidates (id, entity_a, entity_b, similarity) "
+            "values (%s::uuid, %s::uuid, %s::uuid, 0.8)",
+            [mid, lo, hi],
+        )
+    assert mid in _queued_candidates()
+    return mid, a, b
+
+
+def _queued_candidates():
+    return {r["id"] for r in review_queue("merge_candidates")["merge_candidates"]}
+
+
+def _status(mid):
+    return _one("select status from brain.merge_candidates where id=%s::uuid", [mid])
+
+
+def test_keep_separate_leaves_queue_and_entities_untouched(call_tool):
+    mid, a, b = _pair()
+    names = {
+        e: _one("select canonical_name from brain.entities where id=%s::uuid", [e])
+        for e in (a, b)
+    }
+
+    out = call_tool("resolve_merge_candidate", {"id": mid, "decision": "keep_separate"})
+
+    assert out["status"] == "kept_separate"
+    assert mid not in _queued_candidates()
+    for e in (a, b):
+        assert (
+            _one("select merged_into from brain.entities where id=%s::uuid", [e])
+            is None
+        )
+        assert (
+            _one("select canonical_name from brain.entities where id=%s::uuid", [e])
+            == names[e]
+        )
+
+
+def test_merge_by_candidate_stamps_merged(call_tool):
+    mid, a, b = _pair()
+
+    out = call_tool(
+        "resolve_merge_candidate", {"id": mid, "decision": "merge", "winner_id": a}
+    )
+
+    assert (out["status"], out["winner_id"], out["loser_id"]) == ("merged", a, b)
+    assert (
+        str(_one("select merged_into from brain.entities where id=%s::uuid", [b])) == a
+    )
+    assert _status(mid) == "merged"
+
+
+def test_resolving_twice_is_already_handled(call_tool):
+    mid, _, _ = _pair()
+    call_tool("resolve_merge_candidate", {"id": mid, "decision": "keep_separate"})
+
+    with pytest.raises(ToolError, match="already"):
+        call_tool("resolve_merge_candidate", {"id": mid, "decision": "keep_separate"})
+
+
+def test_merge_without_winner_refuses_and_stays_pending(call_tool):
+    mid, _, _ = _pair()
+
+    with pytest.raises(ToolError, match="winner_id must be one of"):
+        call_tool("resolve_merge_candidate", {"id": mid, "decision": "merge"})
+
+    assert _status(mid) == "pending"
+
+
+def test_keep_separate_ignores_winner(call_tool):
+    mid, a, b = _pair()
+
+    out = call_tool(
+        "resolve_merge_candidate",
+        {"id": mid, "decision": "keep_separate", "winner_id": a},
+    )
+
+    assert out["status"] == "kept_separate"
+    assert _one("select merged_into from brain.entities where id=%s::uuid", [b]) is None
+
+
+def test_unknown_candidate_not_found(call_tool):
+    with pytest.raises(ToolError, match="not found"):
+        call_tool("resolve_merge_candidate", {"id": _id(), "decision": "keep_separate"})

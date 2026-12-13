@@ -250,6 +250,17 @@ Idempotent: no — errors if the proposal is not pending; apply mutates through 
 Reversible: depends on the action. rename and repoint_participant: yes, the dispatched tool records its own correction_events row (rename back, or split back). A claim retract: audited in correction_events, but no tool un-retracts a claim. Delete or retract on an experience target: no — the soft delete has no undelete tool, so confirm with the person before applying it. reject: yes, a status flip.
 Side effects: writes brain.proposed_corrections (status/resolved_at/resolved_by) and, on apply, whatever the dispatched tool writes (entities/claims/mentions/experiences.deleted_at + correction_events). Deleting or retracting an experience also cancels the pending disambiguations whose source is that note."""
 
+RESOLVE_MERGE_CANDIDATE = """Decide one pending review_queue merge candidate by its id. decision='merge' folds the other side of the pair into winner_id (required; must be one of the pair) exactly as merge_entities does, and stamps the candidate merged. decision='keep_separate' stamps the candidate kept_separate and touches neither entity, so the pair stops coming back in review_queue; winner_id is ignored. Refuses a candidate that is not pending, or whose pair was already decided under another row, with an error that says "already".
+
+Use when: draining review_queue(kind='merge_candidates'): the owner (or clear evidence) says the two entities are the same thing (merge) or different things (keep_separate). Prefer this over merge_entities when you hold a candidate id, because it also refuses stale pairs.
+Don't use when: there is no candidate row (merge two entities you found yourself with merge_entities), or you are unsure: leave the candidate pending, or ask with request_disambiguation.
+On empty result: N/A (this is a write).
+
+Cost: low.
+Idempotent: no (errors once the candidate is no longer pending).
+Reversible: merge, yes via unmerge_entity and its correction_events row. keep_separate: no tool reopens the candidate, and the pair will not be suggested again.
+Side effects: writes brain.merge_candidates (status, resolved_at); a merge also writes brain.entities (merged_into, aliases) and brain.correction_events."""
+
 REQUEST_DISAMBIGUATION = """Halt the current task and ask the user to choose between options. Returns status='awaiting_user_disambiguation', a token, the question, and the options array — consuming LLMs MUST surface those options to the user verbatim instead of guessing, then call resolve_disambiguation(token, choice) with the user's selection.
 
 Use when: resolve_entity returns multiple borderline candidates, a query is ambiguous, or a destructive operation needs explicit consent before the caller proceeds.
