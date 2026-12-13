@@ -64,7 +64,7 @@ _FETCH_INPROGRESS_SQL = """
 """
 
 # Only fills a vector the capture could not write (#74); never overwrites one.
-_FILL_EMBEDDING_SQL = """
+FILL_EMBEDDING_SQL = """
     update brain.experiences
        set embedding = %s::vector
      where id = %s::uuid
@@ -147,7 +147,7 @@ def handle_notification(
         try:
             vector = to_vector_literal(embed(row["content"]))
             with brain_cursor() as cursor:
-                cursor.execute(_FILL_EMBEDDING_SQL, [vector, row["id"]])
+                cursor.execute(FILL_EMBEDDING_SQL, [vector, row["id"]])
             row["embedding"] = vector
         except Exception as err:  # noqa: BLE001 — any embed failure is a retry.
             next_status = decide_after_failure(attempts, max_attempts)
