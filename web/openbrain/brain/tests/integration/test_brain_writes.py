@@ -182,6 +182,33 @@ def test_edit_content_in_place_when_cosine_high():
 
 
 @override_settings(
+    BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_brain_writes._embed_near"
+)
+def test_edit_content_of_row_captured_without_embedding_supersedes():
+    """#74: a capture during an embeddings outage has no vector to compare.
+
+    With no old vector the edit cannot judge "same thought", so it takes the
+    conservative supersede path instead of crashing on a null similarity.
+    """
+    eid = _seed_experience(content="captured while dns was down")
+    with connection.cursor() as cur:
+        cur.execute(
+            "update brain.experiences set embedding = null where id = %s::uuid", [eid]
+        )
+
+    result = edit_experience(VIEWER, eid, content="captured while dns was down, fixed")
+
+    assert result["mode"] == "superseded"
+    assert (
+        _scalar(
+            "select embedding is not null from brain.experiences where id = %s::uuid",
+            [result["new_id"]],
+        )
+        is True
+    )
+
+
+@override_settings(
     BRAIN_EMBED_FN="openbrain.brain.tests.integration.test_brain_writes._embed_far"
 )
 def test_edit_content_supersedes_and_inherits_owner_visibility():

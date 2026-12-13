@@ -48,11 +48,12 @@ def _embed_or_none(content, embedding) -> str | None:
 
 
 def _metadata_or_fallback(content) -> dict:
-    # A transport failure (DNS, timeout) must not lose the capture (#74); the
-    # neutral fallback is what an unparseable response already gets.
+    # A transport failure (DNS, timeout) or a 5xx with a non-JSON body (ValueError
+    # from response.json()) must not lose the capture (#74); the neutral fallback
+    # is what an unparseable completion already gets.
     try:
         return import_string(settings.BRAIN_METADATA_FN)(content)
-    except httpx.HTTPError:
+    except (httpx.HTTPError, ValueError):
         return dict(_FALLBACK_METADATA)
 
 

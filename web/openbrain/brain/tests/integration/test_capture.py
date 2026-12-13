@@ -9,6 +9,7 @@ DB-effect + structuredContent contract for the capture path.
 Requires the dev stack up (make dev-up); run via make dev-test-integration.
 """
 
+import json
 import uuid
 
 import httpx
@@ -19,7 +20,7 @@ from django.test import override_settings
 from openbrain.brain.embeddings import EmbeddingError
 from openbrain.brain.extraction.metadata import _FALLBACK as FALLBACK_METADATA
 from openbrain.brain.services.captures import capture
-from openbrain.brain.services.mcp_reads import list_thoughts
+from openbrain.brain.services.mcp_reads import hybrid_search, list_thoughts
 from openbrain.brain.services.reviews import resolve_disambiguation, review_queue
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("brain_write_txn")]
@@ -298,6 +299,63 @@ def test_null_embedding_capture_is_found_by_list_and_lexical_search():
             [marker, OWNER],
         )
         assert eid in [row[0] for row in cur.fetchall()]
+
+
+@override_settings(
+    BRAIN_EMBED_FN=f"{_MOD}._embed_boom", BRAIN_METADATA_FN=f"{_MOD}._metadata"
+)
+def test_null_embedding_capture_is_found_by_search_with_a_real_query_vector():
+    # Production shape: the query embeds fine, the stored row has no vector.
+    marker = f"lexicalonly{uuid.uuid4().hex}"
+    eid = capture(content=marker, owner=OWNER, account_id="household")["experience_id"]
+
+    with override_settings(BRAIN_EMBED_FN=f"{_MOD}._embed"):
+        hits = hybrid_search(OWNER, marker)
+
+    hit = next(h for h in hits if h["id"] == eid)
+    assert hit["vec_score"] == 0.0
+    assert hit["lex_score"] > 0
+
+
+@override_settings(BRAIN_EMBED_FN=f"{_MOD}._embed_boom")
+def test_structured_capture_embedding_failure_creates_new_participant():
+    name = _unique_name("Freshnullvec")
+
+    result = capture(
+        content=f"met {name}",
+        owner=OWNER,
+        account_id="household",
+        participants=[{"name": name}],
+    )
+
+    [entity] = result["extracted_entities"]
+    assert entity["action"] == "created"
+    assert (
+        _scalar(
+            "select canonical_name from brain.entities where id=%s::uuid",
+            [entity["entity_id"]],
+        )
+        == name
+    )
+
+
+def _metadata_bad_gateway(_text):
+    # A 502 from a proxy arrives as an HTML body; response.json() raises this.
+    raise json.JSONDecodeError("Expecting value", "<html>502</html>", 0)
+
+
+@override_settings(
+    BRAIN_EMBED_FN=f"{_MOD}._embed", BRAIN_METADATA_FN=f"{_MOD}._metadata_bad_gateway"
+)
+def test_bare_capture_metadata_bad_gateway_writes_row_with_fallback_metadata():
+    marker = f"bad-gateway-{uuid.uuid4().hex}"
+    result = capture(content=marker, owner=OWNER, account_id="household")
+
+    assert result["metadata"]["type"] == FALLBACK_METADATA["type"]
+    assert (
+        _scalar("select count(*) from brain.experiences where content=%s", [marker])
+        == 1
+    )
 
 
 def _metadata_transport_error(_text):
