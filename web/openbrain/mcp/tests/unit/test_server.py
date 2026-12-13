@@ -1101,3 +1101,24 @@ def test_resolve_correction_description_says_an_experience_delete_is_not_reversi
     )
     assert not reversible.startswith("Reversible: yes")
     assert "experience" in reversible and "undelete" in reversible
+
+
+def test_capture_thought_passes_embedding_pending_through(monkeypatch):
+    # #74: a capture written during an embeddings outage must tell the caller.
+    monkeypatch.setattr(
+        captures,
+        "capture",
+        lambda **_kw: {
+            "experience_id": "e1",
+            "is_structured": False,
+            "metadata": {},
+            "embedding_pending": True,
+        },
+    )
+    server = build_server()
+
+    async def go():
+        async with Client(server) as c:
+            return await c.call_tool("capture_thought", {"content": "x"})
+
+    assert _run(go()).structured_content["embedding_pending"] is True

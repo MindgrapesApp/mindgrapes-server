@@ -27,7 +27,8 @@ def extract_metadata(text: str, *, client: httpx.Client | None = None) -> dict:
     """Extract bare-capture metadata; fall back to a neutral tag on parse failure.
 
     The HTTP call and response body
-    decode propagate (a transport error aborts the capture before any write),
+    decode propagate (the capture path catches both and uses _FALLBACK instead,
+    #74),
     while a missing/non-JSON content field silently yields the fallback.
     """
     if client is not None:

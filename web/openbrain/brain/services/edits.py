@@ -51,8 +51,10 @@ _SELECT_SQL = """
      for update
 """
 
+# A row captured during an embeddings outage has no vector (#74); 0 sends its
+# content edit down the supersede path rather than guessing it is the same thought.
 _COSINE_SQL = """
-    select 1 - (embedding <=> %s::vector) as similarity
+    select coalesce(1 - (embedding <=> %s::vector), 0) as similarity
       from brain.experiences
      where id = %s::uuid
 """

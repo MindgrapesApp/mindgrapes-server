@@ -17,7 +17,11 @@ _TIMEOUT_SECONDS = 10.0
 
 
 class EmbeddingError(Exception):
-    """The embedding request failed; the caller must not proceed with a write."""
+    """The embedding request failed.
+
+    The edit path must not proceed with its write; capture writes the row with a
+    null embedding instead (#74).
+    """
 
 
 def get_embedding(text: str, *, client: httpx.Client | None = None) -> list[float]:
