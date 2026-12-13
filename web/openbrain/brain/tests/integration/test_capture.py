@@ -288,9 +288,7 @@ def test_structured_capture_embedding_failure_still_resolves_participants():
 )
 def test_null_embedding_capture_is_found_by_list_and_lexical_search():
     marker = f"lexicalonly{uuid.uuid4().hex}"
-    eid = capture(content=marker, owner=OWNER, account_id="household")[
-        "experience_id"
-    ]
+    eid = capture(content=marker, owner=OWNER, account_id="household")["experience_id"]
 
     assert marker in [r["content"] for r in list_thoughts(OWNER, limit=5)]
     with connection.cursor() as cur:

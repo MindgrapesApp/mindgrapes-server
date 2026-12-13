@@ -8,7 +8,8 @@ import time
 import psycopg
 from django.db import connections, transaction
 
-from openbrain.brain.db import brain_cursor, dictfetchall
+from openbrain.brain.db import brain_cursor, dictfetchall, to_vector_literal
+from openbrain.brain.embeddings import embed_query
 from openbrain.brain.extraction.claims import extract_claims
 from openbrain.brain.services.claim_writer import (
     load_experience_bindings,
@@ -62,6 +63,14 @@ _FETCH_INPROGRESS_SQL = """
        and consolidation_status = 'in_progress'
 """
 
+# Only fills a vector the capture could not write (#74); never overwrites one.
+_FILL_EMBEDDING_SQL = """
+    update brain.experiences
+       set embedding = %s::vector
+     where id = %s::uuid
+       and embedding is null
+"""
+
 _SET_STATUS_SQL = """
     update brain.experiences
        set consolidation_status = %s::brain.consolidation_status
@@ -102,6 +111,7 @@ def handle_notification(
     extracted_by: str = CONSOLIDATION_EXTRACTED_BY,
     logger=None,
     review=None,
+    embed=None,
 ) -> dict:
     """Handle one consolidation notification for ``experience_id``.
 
@@ -110,8 +120,14 @@ def handle_notification(
     write failure, applies decide_after_failure to leave the row 'pending' (a
     later cron tick retries) or 'failed'. Returns an outcome dict for the log.
     Safe to call directly from tests; the listen loop just fans ids into here.
+
+    A row captured during an embeddings outage has no vector (#74). ``embed``
+    (default: the configured embed_query) fills it in first, because claim
+    writing uses the experience embedding; an embed failure is a failed attempt
+    like any other, so claims never complete on a row still missing its vector.
     """
     logger = logger or _logger
+    embed = embed or embed_query
 
     with brain_cursor() as cursor:
         cursor.execute(_FETCH_INPROGRESS_SQL, [experience_id])
@@ -126,6 +142,29 @@ def handle_notification(
         }
     row = rows[0]
     attempts = row["attempts"]
+
+    if row["embedding"] is None:
+        try:
+            vector = to_vector_literal(embed(row["content"]))
+            with brain_cursor() as cursor:
+                cursor.execute(_FILL_EMBEDDING_SQL, [vector, row["id"]])
+            row["embedding"] = vector
+        except Exception as err:  # noqa: BLE001 — any embed failure is a retry.
+            next_status = decide_after_failure(attempts, max_attempts)
+            _set_status(experience_id, next_status, logger)
+            logger.warning(
+                "consolidation: %s attempt=%s embed failed -> %s (%s)",
+                experience_id,
+                attempts,
+                next_status,
+                err,
+            )
+            return {
+                "experience_id": experience_id,
+                "status": next_status,
+                "attempts": attempts,
+                "error": str(err),
+            }
 
     try:
         extracted = extract(

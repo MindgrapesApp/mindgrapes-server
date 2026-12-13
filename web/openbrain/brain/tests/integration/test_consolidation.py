@@ -16,6 +16,7 @@ from openbrain.brain.consolidation import (
     handle_notification,
     run_consolidation_listener,
 )
+from openbrain.brain.embeddings import EmbeddingError
 from openbrain.brain.nlp.surfaces import Verdict
 
 _VEC_SEED_LIT = "[" + ",".join(["0.05"] * 1536) + "]"
@@ -126,6 +127,105 @@ def _mock_extract_ok(**_kwargs):
 
 def _mock_extract_boom(**_kwargs):
     raise RuntimeError("simulated transient extractor failure")
+
+
+def _seed_inprogress_without_embedding(content="B works at Initech Toronto."):
+    """An in_progress row whose capture hit an embeddings outage (#74)."""
+    eid = str(uuid.uuid4())
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.experiences "
+            "(id, content, embedding, consolidation_status, consolidation_attempts) "
+            "values (%s::uuid, %s, null, 'in_progress', 1)",
+            [eid, content],
+        )
+    return eid
+
+
+def _embedding_text(eid):
+    with connection.cursor() as cur:
+        cur.execute(
+            "select embedding::text from brain.experiences where id = %s::uuid", [eid]
+        )
+        return cur.fetchone()[0]
+
+
+def _claim_count(eid):
+    with connection.cursor() as cur:
+        cur.execute(
+            "select count(*) from brain.claim_sources where experience_id = %s::uuid",
+            [eid],
+        )
+        return cur.fetchone()[0]
+
+
+_FILL_VEC = [0.25] * 1536
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("brain_write_txn")
+class TestNullEmbeddingFill:
+    """#74: the worker embeds a capture that landed without a vector."""
+
+    def test_fills_missing_embedding_before_extracting_claims(self):
+        eid = _seed_inprogress_without_embedding()
+        embedded = []
+
+        def embed(text):
+            embedded.append(text)
+            return _FILL_VEC
+
+        outcome = handle_notification(eid, extract=_mock_extract_ok, embed=embed)
+
+        assert outcome["status"] == "complete"
+        assert embedded == ["B works at Initech Toronto."]
+        assert _embedding_text(eid) == "[" + ",".join(["0.25"] * 1536) + "]"
+        assert _claim_count(eid) == 1
+
+    def test_embed_failure_retries_later_and_writes_no_claims(self):
+        eid = _seed_inprogress_without_embedding()
+        extracted = []
+
+        def embed_boom(_text):
+            raise EmbeddingError("[Errno -5] No address associated with hostname")
+
+        def extract(**kwargs):
+            extracted.append(kwargs)
+            return CLAIMS_A
+
+        outcome = handle_notification(eid, extract=extract, embed=embed_boom)
+
+        assert outcome["status"] == "pending"
+        assert _status(eid)[0] == "pending"
+        assert extracted == []
+        assert _embedding_text(eid) is None
+        assert _claim_count(eid) == 0
+
+    def test_embed_failure_on_last_attempt_marks_failed(self):
+        eid = _seed_inprogress_without_embedding()
+
+        def embed_boom(_text):
+            raise EmbeddingError("down")
+
+        outcome = handle_notification(
+            eid, extract=_mock_extract_ok, embed=embed_boom, max_attempts=1
+        )
+
+        assert outcome["status"] == "failed"
+        assert _status(eid)[0] == "failed"
+
+    def test_existing_embedding_is_left_alone(self):
+        eid = _seed_inprogress()
+
+        def embed_must_not_run(_text):
+            raise AssertionError("row already has an embedding")
+
+        outcome = handle_notification(
+            eid, extract=_mock_extract_ok, embed=embed_must_not_run
+        )
+
+        assert outcome["status"] == "complete"
+        assert _embedding_text(eid) == _VEC_SEED_LIT
 
 
 @pytest.mark.integration
