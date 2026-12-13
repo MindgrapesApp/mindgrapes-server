@@ -14,6 +14,7 @@ from datetime import timedelta
 from django.utils import timezone
 
 from openbrain.brain.db import brain_cursor, dictfetchall
+from openbrain.brain.liveness import LIVE_ENTITY_SQL
 
 SNIPPET_CHARS = 280
 
@@ -26,7 +27,7 @@ SNIPPET_CHARS = 280
 # lat/lng (#43) are the geolocation columns, null on most rows; the row template
 # shows a chip only when both are present. Selected raw — no rounding here, so
 # the view-model stays the stored value and presentation owns the formatting.
-_RECENT_FEED_SQL = """
+_RECENT_FEED_SQL = f"""
     select ex.id::text            as id,
            ex.content             as content,
            ex.captured_at         as captured_at,
@@ -45,7 +46,7 @@ _RECENT_FEED_SQL = """
                        from brain.mentions
                       where experience_id = ex.id) m
                join brain.entities e on e.id = m.entity_id
-              where e.merged_into is null
+              where {LIVE_ENTITY_SQL.format(alias="e")}
            ), '[]'::json) as entities
       from brain.experiences ex
      where ex.superseded_by is null

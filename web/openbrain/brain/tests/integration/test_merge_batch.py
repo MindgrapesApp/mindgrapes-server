@@ -175,3 +175,26 @@ def test_an_already_decided_pair_is_reported_not_redone():
     assert result["merged"] == 0
     assert [f["id"] for f in result["failures"]] == [pair["id"]]
     assert _status(pair["id"]) == "kept_separate"
+
+
+def test_side_claim_count_leaves_out_a_claim_on_a_retired_entity():
+    tag = uuid.uuid4().hex[:8]
+    pair = _pair(tag)
+    junk = _entity(f"Zq{tag} junk")
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.claims (subject_id, predicate, object_entity_id, "
+            "confidence) values (%s::uuid, 'knows', %s::uuid, 0.9)",
+            [pair["a"], junk],
+        )
+
+    def claims_a():
+        row = merge_batch_rows(VIEWER, query=f"zq{tag} labs")[0]
+        return {s["id"]: s for s in row["sides"]}[pair["a"]]["claims"]
+
+    assert claims_a() == 1
+    with connection.cursor() as cur:
+        cur.execute(
+            "update brain.entities set retired_at = now() where id = %s::uuid", [junk]
+        )
+    assert claims_a() == 0

@@ -23,6 +23,7 @@ from openbrain.brain.exceptions import (
     ReviewActionRefused,
     Superseded,
 )
+from openbrain.brain.liveness import LIVE_ROOT_SQL, VISIBLE_CLAIM_SQL
 from openbrain.brain.services import deletes, entities, guess_checks, review_guidance
 
 logger = logging.getLogger(__name__)
@@ -123,11 +124,12 @@ def open_provisional_binding_on_cursor(
 # the gate agrees with the counts the workbench displays. Fragment expects the
 # mc/ea/eb aliases; shared with mcp_reads._PENDING_REVIEWS_SQL so the badge
 # count matches the visible list.
-LOW_IMPACT_MERGE_SQL = """
+LOW_IMPACT_MERGE_SQL = f"""
     ea.kind = 'concept' and eb.kind = 'concept'
     and not exists (
         select 1 from brain.claims c
          where c.polarity <> 'retracted'
+           and {VISIBLE_CLAIM_SQL.format(claim="c")}
            and (c.subject_id in (mc.entity_a, mc.entity_b)
                 or c.object_entity_id in (mc.entity_a, mc.entity_b)))
     and (select count(distinct m.experience_id)
@@ -155,10 +157,28 @@ def _side_members(alias: str) -> str:
     return f"x.id = {live} or x.merged_into = {live}"
 
 
+# A claim with a retired endpoint root counts nowhere (#128): a side whose only
+# claim points at a retired entity is a husk.
+_VISIBLE_C = VISIBLE_CLAIM_SQL.format(claim="c")
+
+
+# Per live side: visible claims touching it or anything merged into it. Shared
+# with merge_batch and the merge card's per-side counts.
+SIDE_CLAIMS_SQL = f"""
+    select coalesce(x.merged_into, x.id)::text as live_id, count(distinct c.id)::int as n
+      from brain.entities x
+      join brain.claims c on (c.subject_id = x.id or c.object_entity_id = x.id)
+     where coalesce(x.merged_into, x.id) = any(%s::uuid[])
+       and c.polarity <> 'retracted'
+       and {_VISIBLE_C}
+     group by 1
+"""
+
+
 def _claim_ids(where: str, column: str) -> str:
     return (
         f"select c.id from brain.entities x join brain.claims c on c.{column} = x.id "
-        f"where ({where}) and c.polarity <> 'retracted'"
+        f"where ({where}) and c.polarity <> 'retracted' and {_VISIBLE_C}"
     )
 
 
@@ -185,6 +205,24 @@ LIVE_SOURCE_GUESS_SQL = """
                  where gx.id::text = d.context->>'experience_id'
                    and gx.deleted_at is not null)
 """
+
+# Read-time guard (#128): a pending question about a guessed entity whose live
+# root is retired asks about something the owner already called junk. Retire
+# cancels these; this hides any left open. Fragment expects the d alias;
+# shared with mcp_reads._PENDING_REVIEWS_SQL.
+LIVE_GUESS_ENTITY_SQL = """
+    not exists (select 1 from brain.entities ge
+                  join brain.entities gr on gr.id = coalesce(ge.merged_into, ge.id)
+                 where ge.id::text = d.context->>'provisional_entity_id'
+                   and gr.retired_at is not null)
+"""
+
+# Retired-side gate (#128): a pair with a side whose live root is retired is not
+# a question any more. Hidden, never counted as deferred. Fragment expects the
+# mc/ea/eb aliases; shared with mcp_reads._PENDING_REVIEWS_SQL.
+RETIRED_SIDE_SQL = (
+    f"not ({LIVE_ROOT_SQL.format(alias='ea')} and {LIVE_ROOT_SQL.format(alias='eb')})"
+)
 
 # Every pending pair the review list hides and the badge leaves out. Fragment
 # expects the mc/ea/eb aliases; shared with mcp_reads._PENDING_REVIEWS_SQL.
@@ -249,6 +287,7 @@ def _load_merge_candidates(cursor) -> tuple[list[dict], int]:
             join brain.entities eb on eb.id = mc.entity_b
            where mc.status = 'pending'
              and not ({DECIDED_MERGE_SQL})
+             and not ({RETIRED_SIDE_SQL})
         ) p
          order by p.stakes_notes + p.stakes_claims desc, p.similarity desc,
                   p.created_at
@@ -321,18 +360,20 @@ GOD_NODE_EXCLUDED_NAMES: frozenset[str] = frozenset()
 # not twice. object_entity_id is nullable (object_literal claims), so the object
 # leg filters it out. The exclusion list is compared against the survivor's
 # lowered canonical_name; an empty list excludes nothing.
-_SPLIT_CANDIDATES_SQL = """
+_SPLIT_CANDIDATES_SQL = f"""
     with endpoints as (
             select c.id as claim_id, coalesce(se.merged_into, se.id) as entity_id
               from brain.claims c
               join brain.entities se on se.id = c.subject_id
              where c.polarity <> 'retracted'
+               and {_VISIBLE_C}
         union
             select c.id as claim_id, coalesce(oe.merged_into, oe.id) as entity_id
               from brain.claims c
               join brain.entities oe on oe.id = c.object_entity_id
              where c.polarity <> 'retracted'
                and c.object_entity_id is not null
+               and {_VISIBLE_C}
     )
     select ep.entity_id::text     as entity_id,
            ent.canonical_name     as canonical_name,
@@ -341,6 +382,7 @@ _SPLIT_CANDIDATES_SQL = """
       from endpoints ep
       join brain.entities ent on ent.id = ep.entity_id
      where lower(ent.canonical_name) <> all(%s::text[])
+       and ent.retired_at is null
      group by ep.entity_id, ent.canonical_name, ent.kind
     having count(*) >= %s
      order by degree desc, entity_id
@@ -366,7 +408,7 @@ REVIEW_LIST_CAP = 200
 
 def _load_low_confidence_claims(cursor) -> list[dict]:
     cursor.execute(
-        """
+        f"""
         select c.id::text          as claim_id,
                c.subject_id::text  as subject_id,
                c.predicate         as predicate,
@@ -374,6 +416,7 @@ def _load_low_confidence_claims(cursor) -> list[dict]:
                'inferred'::text    as support_kind
           from brain.claims c
          where c.polarity <> 'retracted'
+           and {_VISIBLE_C}
            and c.confidence < 0.6
            and exists (select 1 from brain.claim_sources cs
                         where cs.claim_id = c.id and cs.support_kind = 'inferred')
@@ -390,7 +433,7 @@ def _load_low_confidence_claims(cursor) -> list[dict]:
 
 def _load_contradictions(cursor) -> list[dict]:
     cursor.execute(
-        """
+        f"""
         select c.id::text             as claim_id,
                c.superseded_by::text  as superseded_by,
                c.subject_id::text     as subject_id,
@@ -398,6 +441,7 @@ def _load_contradictions(cursor) -> list[dict]:
           from brain.claims c
          where c.superseded_by is not null
            and c.polarity <> 'retracted'
+           and {_VISIBLE_C}
          order by c.created_at desc
          limit %s
         """,
@@ -413,6 +457,7 @@ def _load_disambiguations(cursor) -> list[dict]:
           from brain.disambiguations d
          where status = 'pending'
            and {LIVE_SOURCE_GUESS_SQL}
+           and {LIVE_GUESS_ENTITY_SQL}
          order by created_at
         """
     )

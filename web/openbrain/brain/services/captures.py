@@ -19,6 +19,7 @@ from openbrain.brain.db import (
 )
 from openbrain.brain.embeddings import EmbeddingError, embed_query
 from openbrain.brain.extraction.metadata import _FALLBACK as _FALLBACK_METADATA
+from openbrain.brain.liveness import LIVE_ENTITY_SQL
 from openbrain.brain.services.entity_resolver import (
     link_mention,
     resolve_or_create_entity,
@@ -71,10 +72,10 @@ class _IdempotentReplay(Exception):
     """
 
 
-_FETCH_ENTITY_SQL = """
+_FETCH_ENTITY_SQL = f"""
     select id::text as entity_id, kind::text as kind
-      from brain.entities
-     where id = %s::uuid and merged_into is null
+      from brain.entities e
+     where e.id = %s::uuid and {LIVE_ENTITY_SQL.format(alias="e")}
 """
 
 
@@ -381,7 +382,7 @@ def _resolve_participants(cursor, experience_id, embedding_lit, parts):
             cursor.execute(_FETCH_ENTITY_SQL, [entity_id])
             if not dictfetchall(cursor):
                 raise ValueError(
-                    f"participant entity_id {entity_id} not found or merged"
+                    f"participant entity_id {entity_id} not found or merged or retired"
                 )
             link_mention(cursor, experience_id, entity_id, surface, "people")
             extracted.append(

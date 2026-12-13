@@ -20,6 +20,7 @@ from openbrain.brain.auth import can_viewer_read
 from openbrain.brain.db import brain_cursor, dictfetchall, record_correction
 from openbrain.brain.exceptions import ReviewActionRefused
 from openbrain.brain.services.reviews import (
+    SIDE_CLAIMS_SQL,
     attach_entity_names,
     resolve_merge_candidate,
     review_queue,
@@ -27,15 +28,6 @@ from openbrain.brain.services.reviews import (
 
 BATCH_SIZE = 25
 
-# Per live side: live claims touching it or anything merged into it.
-_SIDE_CLAIMS_SQL = """
-    select coalesce(x.merged_into, x.id)::text as live_id, count(distinct c.id)::int as n
-      from brain.entities x
-      join brain.claims c on (c.subject_id = x.id or c.object_entity_id = x.id)
-     where coalesce(x.merged_into, x.id) = any(%s::uuid[])
-       and c.polarity <> 'retracted'
-     group by 1
-"""
 
 # Per live side: its most recent live notes, newest first, for one readable excerpt.
 _SIDE_NOTES_SQL = """
@@ -89,7 +81,7 @@ def merge_batch_rows(
         )
         live = {r["id"]: r["live"] for r in dictfetchall(cursor)}
         live_ids = list(set(live.values()))
-        cursor.execute(_SIDE_CLAIMS_SQL, [live_ids])
+        cursor.execute(SIDE_CLAIMS_SQL, [live_ids])
         claims = {r["live_id"]: r["n"] for r in dictfetchall(cursor)}
         cursor.execute(_SIDE_NOTES_SQL, [live_ids])
         excerpts: dict[str, str] = {}

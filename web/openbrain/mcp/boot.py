@@ -32,6 +32,7 @@ SPINE: tuple[tuple[str, str], ...] = (
     ("22", "traversal-merged-anchor"),
     ("23", "flatten-merge-chains"),
     ("24", "capture-idempotency"),
+    ("25", "retire-entity"),
 )
 
 MANIFEST_IDS: list[str] = [entry[0] for entry in SPINE]

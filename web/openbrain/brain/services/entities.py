@@ -21,6 +21,7 @@ from openbrain.brain.db import (
 )
 from openbrain.brain.embeddings import embed_query
 from openbrain.brain.exceptions import EntityMerged, ReviewActionRefused
+from openbrain.brain.liveness import LIVE_ENTITY_SQL
 from openbrain.brain.services.name_matching import recommend_action
 
 EntityKind = ("person", "org", "event", "place", "concept", "animal")
@@ -1048,13 +1049,13 @@ def unmerge_entity(
     }
 
 
-_APPEND_ALIAS_ON_CURSOR_SQL = """
-    update brain.entities
+_APPEND_ALIAS_ON_CURSOR_SQL = f"""
+    update brain.entities e
        set aliases = case
          when %s = any(aliases) then aliases
          else array_append(aliases, %s)
        end
-     where id = %s::uuid and merged_into is null
+     where e.id = %s::uuid and {LIVE_ENTITY_SQL.format(alias="e")}
     returning id::text
 """
 

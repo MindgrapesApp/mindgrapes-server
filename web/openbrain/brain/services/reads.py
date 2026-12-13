@@ -19,6 +19,7 @@ from openbrain.brain.db import (
 )
 from openbrain.brain.embeddings import embed_query
 from openbrain.brain.excerpts import format_excerpt
+from openbrain.brain.liveness import LIVE_ENTITY_SQL, VISIBLE_CLAIM_SQL
 from openbrain.brain.services import blobstore as blobstore_mod
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,7 @@ _EXPERIENCE_MENTIONS_SQL = """
      order by m.field, e.canonical_name
 """
 
-_EXPERIENCE_CLAIMS_SQL = """
+_EXPERIENCE_CLAIMS_SQL = f"""
     select c.id::text             as claim_id,
            c.predicate            as predicate,
            c.predicate_detail     as predicate_detail,
@@ -106,6 +107,7 @@ _EXPERIENCE_CLAIMS_SQL = """
         on cs.claim_id = c.id and cs.experience_id = %s::uuid
       join brain.entities sub on sub.id = c.subject_id
       left join brain.entities obj on obj.id = c.object_entity_id
+     where {VISIBLE_CLAIM_SQL.format(claim="c")}
      order by c.confidence desc nulls last, c.created_at
 """
 
@@ -274,6 +276,9 @@ _ENTITY_MENTIONS_SQL = """
 """
 
 
+_VISIBLE_C = VISIBLE_CLAIM_SQL.format(claim="c")
+
+
 def _entity_claims_sql(column: str) -> str:
     # `column` is an internal literal ('subject_id' / 'object_entity_id'), never
     # user input; claims stay unfiltered (the documented soft-privacy leak).
@@ -301,6 +306,7 @@ def _entity_claims_sql(column: str) -> str:
           left join brain.entities obj on obj.id = c.object_entity_id
          where c.{column} = %s::uuid
            and c.polarity <> 'retracted'
+           and {_VISIBLE_C}
          order by c.confidence desc nulls last, c.created_at
     """
 
@@ -390,7 +396,7 @@ def get_entity_detail(
 # p_viewer is the named 7th arg of match_brain_hybrid (the viewer-filter delta
 # migration); the positional args keep their defaults. Scopes results to the
 # member's own + shared experiences, never the all-seeing null viewer.
-_SEARCH_SQL = """
+_SEARCH_SQL = f"""
     with hits as (
       select *
         from brain.match_brain_hybrid(%s::text, %s::vector, %s::int,
@@ -414,7 +420,7 @@ _SEARCH_SQL = """
                        from brain.mentions
                       where experience_id = h.id) m
                join brain.entities e on e.id = m.entity_id
-              where e.merged_into is null
+              where {LIVE_ENTITY_SQL.format(alias="e")}
            ), '[]'::json) as mentioned_entities,
            (select count(*)::int
               from brain.claim_sources cs
@@ -452,7 +458,7 @@ def search_experiences(viewer: str, query: str, limit: int) -> list[dict]:
 # feed use. Distinct from mcp_reads.recent_entities, which keys off entity
 # creation/merge and is not viewer-scoped. Merged entities are excluded so a
 # duplicate doesn't show, matching the search/feed entity clouds.
-_RECENTLY_ACTIVE_SQL = """
+_RECENTLY_ACTIVE_SQL = f"""
     select e.id::text          as id,
            e.canonical_name    as canonical_name,
            e.kind::text        as kind,
@@ -460,7 +466,7 @@ _RECENTLY_ACTIVE_SQL = """
       from brain.mentions m
       join brain.entities e     on e.id = m.entity_id
       join brain.experiences ex on ex.id = m.experience_id
-     where e.merged_into is null
+     where {LIVE_ENTITY_SQL.format(alias="e")}
        and ex.superseded_by is null
        and ex.deleted_at is null
        and ex.captured_at > now() - (%(window_days)s::int * interval '1 day')

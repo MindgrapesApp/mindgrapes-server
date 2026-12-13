@@ -3,15 +3,16 @@
 from django.db import transaction
 
 from openbrain.brain.db import brain_cursor, dictfetchall, record_correction
+from openbrain.brain.liveness import ROOT_ENTITY_SQL
 from openbrain.brain.services.code_names import is_code_entity
 from openbrain.brain.services.reviews import PROVISIONAL_BINDING_KIND
 
 FORGET_REASON = "source code the owner chose not to remember (#146)"
 
-_SURVIVORS_SQL = """
+_SURVIVORS_SQL = f"""
     select id::text as entity_id, canonical_name, kind::text as kind
-      from brain.entities
-     where merged_into is null
+      from brain.entities e
+     where {ROOT_ENTITY_SQL.format(alias="e")}
 """
 
 # Each root plus every entity merged into it, at any depth.

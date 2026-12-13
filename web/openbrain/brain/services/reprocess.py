@@ -14,6 +14,7 @@ from django.db import transaction
 from openbrain.brain.consolidation import CONSOLIDATION_EXTRACTED_BY, UNREVIEWED_SUFFIX
 from openbrain.brain.db import brain_cursor, dictfetchall, record_correction
 from openbrain.brain.extraction.claims import CLAIM_SYSTEM_PROMPT, DEFAULT_MODEL
+from openbrain.brain.liveness import LIVE_ENTITY_SQL
 from openbrain.brain.services.claim_writer import (
     load_experience_bindings,
     new_accumulator,
@@ -796,7 +797,7 @@ def reprocess_experience(
         )
 
 
-_JUNK_SQL = """
+_JUNK_SQL = f"""
 with touched as (
   select distinct coalesce(t.merged_into, t.id) as id
     from brain.claims c
@@ -806,7 +807,7 @@ with touched as (
 select e.id::text as entity_id, e.canonical_name, e.kind::text as kind
   from touched
   join brain.entities e on e.id = touched.id
- where e.merged_into is null
+ where {LIVE_ENTITY_SQL.format(alias="e")}
    and not exists (
      select 1 from brain.entities k
       where k.id = any(%(keep)s::uuid[])

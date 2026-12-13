@@ -7,9 +7,13 @@ from collections.abc import Callable
 import spacy
 from spacy.matcher import PhraseMatcher
 
+from openbrain.brain.liveness import LIVE_ENTITY_SQL
 from openbrain.brain.nlp.surfaces import REVIEWED_KINDS, Tok, Verdict, review
 
 logger = logging.getLogger("openbrain.brain.consolidation")
+
+
+_LIVE_E = LIVE_ENTITY_SQL.format(alias="e")
 
 
 class ModelNotInstalled(RuntimeError):
@@ -19,11 +23,11 @@ class ModelNotInstalled(RuntimeError):
 def load_known_names(cursor) -> list[tuple[str, str]]:
     cursor.execute(
         "select kind::text, name from ("
-        "  select kind, canonical_name as name from brain.entities"
-        "  where merged_into is null"
+        "  select e.kind, e.canonical_name as name from brain.entities e"
+        f"  where {_LIVE_E}"
         "  union"
-        "  select kind, unnest(aliases) from brain.entities"
-        "  where merged_into is null"
+        "  select e.kind, unnest(e.aliases) from brain.entities e"
+        f"  where {_LIVE_E}"
         ") n where kind::text = any(%s) and btrim(name) <> '' order by 1, 2",
         [sorted(REVIEWED_KINDS)],
     )
