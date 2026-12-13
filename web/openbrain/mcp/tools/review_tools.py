@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from openbrain.brain.services import edits, review_briefs, reviews
+from openbrain.brain.services import edits, entities, review_briefs, reviews
 from openbrain.mcp import annotations, descriptions, schemas
 from openbrain.mcp.guards import _guarded, viewer_sub
 from openbrain.mcp.serialization import serialize
@@ -94,6 +94,71 @@ def register_review_tools(mcp) -> None:
     ) -> dict:
         return serialize(
             reviews.resolve_correction(id, decision, reason=reason, viewer=viewer_sub())
+        )
+
+    @mcp.tool(
+        name="resolve_merge_candidate",
+        title=annotations.TITLES["resolve_merge_candidate"],
+        description=descriptions.RESOLVE_MERGE_CANDIDATE,
+        annotations=annotations.WRITE_DESTRUCTIVE,
+        output_schema=schemas.ResolveMergeCandidateResult.model_json_schema(),
+    )
+    @_guarded
+    def resolve_merge_candidate(
+        id: Annotated[
+            str, Field(description="UUID of the brain.merge_candidates row.")
+        ],
+        decision: Annotated[
+            Literal["merge", "keep_separate"],
+            Field(
+                description="merge folds the pair into winner_id; keep_separate "
+                "stamps the pair as different things."
+            ),
+        ],
+        winner_id: Annotated[
+            str | None,
+            Field(description="On merge: which of the pair's two entities survives."),
+        ] = None,
+        reason: str | None = None,
+    ) -> dict:
+        if decision == "merge":
+            return serialize(
+                reviews.resolve_merge_candidate(
+                    id,
+                    "confirm",
+                    winner_id=winner_id,
+                    reason=reason,
+                    created_by="mcp:resolve_merge_candidate",
+                )
+            )
+        return serialize(
+            reviews.resolve_merge_candidate(
+                id,
+                "reject",
+                winner_id=None,
+                reason=reason,
+                created_by="mcp:resolve_merge_candidate",
+            )
+        )
+
+    @mcp.tool(
+        name="confirm_claim",
+        title=annotations.TITLES["confirm_claim"],
+        description=descriptions.CONFIRM_CLAIM,
+        annotations=annotations.WRITE_IDEMPOTENT_DESTRUCTIVE,
+        output_schema=schemas.ConfirmClaimResult.model_json_schema(),
+    )
+    @_guarded
+    def confirm_claim(
+        claim_id: str,
+        reason: str | None = None,
+    ) -> dict:
+        return serialize(
+            entities.confirm_claim(
+                claim_id,
+                reason or "confirmed over MCP: the owner says it looks right",
+                created_by="mcp:confirm_claim",
+            )
         )
 
     @mcp.tool(

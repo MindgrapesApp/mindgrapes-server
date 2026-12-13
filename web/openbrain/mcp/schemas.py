@@ -546,6 +546,23 @@ class ResolveCorrectionResult(BaseModel):
     result: Any | None = None
 
 
+class ResolveMergeCandidateResult(BaseModel):
+    id: str
+    # The service's words: confirm is a merge, reject is a keep-separate.
+    decision: Literal["confirm", "reject"]
+    status: Literal["merged", "kept_separate"]
+    # Present only on a merge.
+    winner_id: str | None = None
+    loser_id: str | None = None
+
+
+class ConfirmClaimResult(BaseModel):
+    claim_id: str
+    prior_confidence: float
+    confidence: float
+    correction_event_id: str
+
+
 class RequestDisambiguationResult(BaseModel):
     status: Literal["awaiting_user_disambiguation"]
     token: str

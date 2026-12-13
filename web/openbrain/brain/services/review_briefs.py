@@ -82,13 +82,20 @@ def merge_brief(row: dict) -> dict:
             f'Merge into "{winner}"',
             f'{effects["merge"]["effect"]} "{winner}" keeps its name; "{loser}" '
             "becomes an alias.",
-            "merge_entities",
-            {"loser_id": loser_id, "winner_id": winner_id},
+            "resolve_merge_candidate",
+            {"id": row["id"], "decision": "merge", "winner_id": winner_id},
         )
-        for winner, winner_id, _, loser, loser_id in sides
+        for winner, winner_id, _, loser, _ in sides
     ]
     keep = effects["keep_separate"]
-    choices.append(_choice(keep["label"], keep["effect"], note=PAGE_ONLY))
+    choices.append(
+        _choice(
+            keep["label"],
+            keep["effect"],
+            "resolve_merge_candidate",
+            {"id": row["id"], "decision": "keep_separate"},
+        )
+    )
     return {
         "summary": (
             f"Are {side(a, row.get('entity_a_kind'), a_notes)} and "
@@ -122,7 +129,12 @@ def low_confidence_brief(row: dict) -> dict:
         ),
         "if_skipped": guidance["if_skipped"],
         "choices": [
-            _choice(confirm["label"], confirm["effect"], note=PAGE_ONLY),
+            _choice(
+                confirm["label"],
+                confirm["effect"],
+                "confirm_claim",
+                {"claim_id": row["claim_id"]},
+            ),
             _choice(
                 retract["label"],
                 retract["effect"],

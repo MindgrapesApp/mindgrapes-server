@@ -44,20 +44,26 @@ def test_merge_brief_names_both_sides_and_offers_a_merge_per_winner():
     assert "Ada Lovelace" in brief["summary"] and '"Ada"' in brief["summary"]
     assert "ea" not in brief["summary"].split()
     assert brief["if_skipped"]
-    merges = [c for c in brief["choices"] if c["how"]]
-    # The side with more notes is offered as the winner first.
-    assert [c["how"]["args"] for c in merges] == [
-        {"loser_id": "ea", "winner_id": "eb"},
-        {"loser_id": "eb", "winner_id": "ea"},
+    # The side with more notes is offered as the winner first; keep separate last.
+    assert [c["how"] for c in brief["choices"]] == [
+        {
+            "tool": "resolve_merge_candidate",
+            "args": {"id": "mc-1", "decision": "merge", "winner_id": "eb"},
+        },
+        {
+            "tool": "resolve_merge_candidate",
+            "args": {"id": "mc-1", "decision": "merge", "winner_id": "ea"},
+        },
+        {
+            "tool": "resolve_merge_candidate",
+            "args": {"id": "mc-1", "decision": "keep_separate"},
+        },
     ]
-    assert {c["how"]["tool"] for c in merges} == {"merge_entities"}
-    keep = [c for c in brief["choices"] if c["how"] is None]
-    assert len(keep) == 1 and keep[0]["note"]
     assert brief["entity_b_notes"] == 4
     assert (brief["stakes_notes"], brief["stakes_claims"]) == (5, 2)
 
 
-def test_low_confidence_brief_retracts_with_a_reason_and_admits_looks_right_is_page_only():
+def test_low_confidence_brief_offers_confirm_and_retract_tools():
     brief = review_briefs.low_confidence_brief(
         {
             "claim_id": "c1",
@@ -69,7 +75,7 @@ def test_low_confidence_brief_retracts_with_a_reason_and_admits_looks_right_is_p
     assert "Ada works_at Acme" in brief["summary"]
     assert "0.30" in brief["summary"]
     looks_right, retract = brief["choices"]
-    assert looks_right["how"] is None and looks_right["note"]
+    assert looks_right["how"] == {"tool": "confirm_claim", "args": {"claim_id": "c1"}}
     assert retract["how"] == {
         "tool": "retract_claim",
         "args": {"claim_id": "c1", "reason": review_briefs.RETRACT_REASON},

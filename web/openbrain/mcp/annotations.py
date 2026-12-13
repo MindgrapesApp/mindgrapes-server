@@ -57,6 +57,8 @@ TITLES = {
     "review_queue": "Review Queue",
     "propose_correction": "Propose Correction",
     "resolve_correction": "Resolve Correction",
+    "resolve_merge_candidate": "Resolve Merge Candidate",
+    "confirm_claim": "Confirm Claim",
     "request_disambiguation": "Request Disambiguation",
     "resolve_disambiguation": "Resolve Disambiguation",
 }
