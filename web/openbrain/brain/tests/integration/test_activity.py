@@ -17,7 +17,9 @@ import pytest
 from django.db import connection
 
 from openbrain.brain.services.activity import get_activity
+from openbrain.brain.services.claim_validity import reconcile_claim_validity
 from openbrain.brain.services.entities import retire_entity, unretire_entity
+from openbrain.brain.tests.integration import _validity_seed as seed
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("brain_write_txn")]
 
@@ -221,3 +223,23 @@ def test_events_ordered_newest_first():
 
     # created_at desc: merge (01-03) > worker (01-02) > supersede (01-01).
     assert order == [merge, worker, supersede]
+
+
+def test_claim_validity_end_is_typed_auto_and_labeled():
+    shape = seed.woundy()
+    with connection.cursor() as cur:
+        reconcile_claim_validity(cur)
+        cur.execute(
+            "update brain.correction_events set created_at = '2999-01-03T00:00:00+00:00' "
+            "where target_id = %s::uuid and created_by = 'consolidation:claim_validity' "
+            "returning id::text",
+            [shape["works"]],
+        )
+        ce_id = cur.fetchone()[0]
+
+    ev = _event(get_activity(100, 0), ce_id)
+
+    assert ev["change_type"] == "ended"
+    assert ev["actor"]["kind"] == "consolidation"
+    assert ev["actor"]["is_auto"] is True
+    assert "works_at" in ev["target"]["label"]
