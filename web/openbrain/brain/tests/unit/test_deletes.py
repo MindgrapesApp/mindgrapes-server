@@ -29,6 +29,7 @@ def _no_claim_validity_pass(monkeypatch):
         "openbrain.brain.services.deletes.reconcile_claim_validity", lambda cursor: None
     )
 
+
 ID = "11111111-1111-1111-1111-111111111111"
 _DEL = "openbrain.brain.services.deletes"
 _DT = datetime(2026, 6, 20, 12, 0, tzinfo=UTC)

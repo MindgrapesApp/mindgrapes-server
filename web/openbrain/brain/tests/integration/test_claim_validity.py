@@ -37,7 +37,8 @@ def test_later_ender_ends_the_works_at_claim_and_keeps_it_asserted():
     assert ended_by == shape["ender"]
     with connection.cursor() as cur:
         cur.execute(
-            "select polarity::text from brain.claims where id = %s::uuid", [shape["works"]]
+            "select polarity::text from brain.claims where id = %s::uuid",
+            [shape["works"]],
         )
         assert cur.fetchone()[0] == "asserted"
 

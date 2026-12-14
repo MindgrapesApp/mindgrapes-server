@@ -13,6 +13,7 @@ import pytest
 from django.db import connection
 
 from openbrain.brain.services import reviews
+from openbrain.brain.services.claim_validity import reconcile_claim_validity
 from openbrain.brain.services.mcp_reads import pending_reviews
 from openbrain.brain.services.reviews import (
     attach_entity_names,
@@ -24,6 +25,7 @@ from openbrain.brain.services.reviews import (
     resolve_merge_candidate,
     review_queue,
 )
+from openbrain.brain.tests.integration import _validity_seed as seed
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("brain_write_txn")]
 
@@ -1338,9 +1340,6 @@ def test_merge_page_shows_stakes_from_the_loader_without_a_second_query(
 
 
 def test_contradictions_skip_a_claim_the_validity_pass_ended():
-    from openbrain.brain.services.claim_validity import reconcile_claim_validity
-    from openbrain.brain.tests.integration import _validity_seed as seed
-
     badge_before = pending_reviews()["contradictions"]
     shape = seed.woundy()
     with connection.cursor() as cur:

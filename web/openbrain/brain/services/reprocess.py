@@ -13,12 +13,12 @@ from django.db import transaction
 
 from openbrain.brain.consolidation import CONSOLIDATION_EXTRACTED_BY, UNREVIEWED_SUFFIX
 from openbrain.brain.db import brain_cursor, dictfetchall, record_correction
+from openbrain.brain.extraction.claims import CLAIM_SYSTEM_PROMPT, DEFAULT_MODEL
+from openbrain.brain.liveness import LIVE_ENTITY_SQL
 from openbrain.brain.services.claim_validity import (
     lock_claim_validity,
     reconcile_claim_validity,
 )
-from openbrain.brain.extraction.claims import CLAIM_SYSTEM_PROMPT, DEFAULT_MODEL
-from openbrain.brain.liveness import LIVE_ENTITY_SQL
 from openbrain.brain.services.claim_writer import (
     load_experience_bindings,
     new_accumulator,

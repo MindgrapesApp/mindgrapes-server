@@ -30,12 +30,12 @@ from django.db import transaction
 
 from openbrain.brain.auth import can_edit_visibility, can_viewer_read
 from openbrain.brain.db import brain_cursor, dictfetchall, record_correction
+from openbrain.brain.exceptions import ExperienceNotFound, NotOwner, Superseded
+from openbrain.brain.liveness import VISIBLE_CLAIM_SQL
 from openbrain.brain.services.claim_validity import (
     lock_claim_validity,
     reconcile_claim_validity,
 )
-from openbrain.brain.exceptions import ExperienceNotFound, NotOwner, Superseded
-from openbrain.brain.liveness import VISIBLE_CLAIM_SQL
 
 _SELECT_SQL = """
     select owner, visibility::text as visibility, deleted_at

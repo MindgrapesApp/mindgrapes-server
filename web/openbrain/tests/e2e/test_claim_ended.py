@@ -139,8 +139,12 @@ def page(browser, live, operator):
 def test_entity_page_tags_the_ended_claim(page, operator):
     page.goto(f"/entity/{operator.person}")
 
-    ended_row = page.locator(f'[data-testid="claim-row"][data-claim-id="{operator.works}"]')
-    ender_row = page.locator(f'[data-testid="claim-row"][data-claim-id="{operator.ender}"]')
+    ended_row = page.locator(
+        f'[data-testid="claim-row"][data-claim-id="{operator.works}"]'
+    )
+    ender_row = page.locator(
+        f'[data-testid="claim-row"][data-claim-id="{operator.ender}"]'
+    )
     expect(ended_row.get_by_test_id("claim-ended")).to_have_count(1)
     expect(ender_row).to_be_visible()
     expect(ender_row.get_by_test_id("claim-ended")).to_have_count(0)

@@ -29,12 +29,12 @@ from openbrain.brain.db import (
     to_vector_literal,
     write_experience,
 )
+from openbrain.brain.embeddings import embed_query
+from openbrain.brain.exceptions import ExperienceNotFound, NotOwner
 from openbrain.brain.services.claim_validity import (
     lock_claim_validity,
     reconcile_claim_validity,
 )
-from openbrain.brain.embeddings import embed_query
-from openbrain.brain.exceptions import ExperienceNotFound, NotOwner
 
 COSINE_INPLACE_THRESHOLD = 0.95
 

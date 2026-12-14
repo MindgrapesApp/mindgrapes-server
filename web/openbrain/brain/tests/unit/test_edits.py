@@ -30,6 +30,7 @@ def _no_claim_validity_pass(monkeypatch):
         "openbrain.brain.services.edits.reconcile_claim_validity", lambda cursor: None
     )
 
+
 ID = "11111111-1111-1111-1111-111111111111"
 _EDIT = "openbrain.brain.services.edits"
 

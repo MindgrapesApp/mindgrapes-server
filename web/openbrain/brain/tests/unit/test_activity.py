@@ -337,6 +337,6 @@ def test_change_type_claim_validity_end_and_reopen():
     reopened = {"superseded_by": None, "valid_during": None}
     assert _change_type("claim", reopened, ended) == "ended"
     assert _change_type("claim", ended, reopened) == "reopened"
-    assert _change_type("claim", {"polarity": "asserted"}, {"polarity": "retracted"}) == (
-        "retract"
-    )
+    assert _change_type(
+        "claim", {"polarity": "asserted"}, {"polarity": "retracted"}
+    ) == ("retract")
