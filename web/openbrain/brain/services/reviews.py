@@ -1501,6 +1501,9 @@ def resolve_disambiguation(
     minting a new one. Default None keeps the single-reject and MCP behavior.
     """
     with transaction.atomic(), brain_cursor() as cursor:
+        # A reject reaches split_claims, which runs the claim-validity pass; take
+        # its lock before the disambiguation row lock so the lock order holds (#173).
+        lock_claim_validity(cursor)
         cursor.execute(
             """
             select token::text as token, question, options, context, status
