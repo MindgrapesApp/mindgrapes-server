@@ -74,6 +74,8 @@ _CHANGE_TYPES = {
     "keep_apart": ("Kept apart", "is-link is-light"),
     "retire": ("Retired", "is-danger is-light"),
     "unretire": ("Unretired", "is-link is-light"),
+    "ended": ("Ended", "is-warning is-light"),
+    "reopened": ("Reopened", "is-link is-light"),
 }
 
 
@@ -102,7 +104,10 @@ def _change_type(target_kind: str, before, after) -> str:
     """
     keys = set(before or {}) | set(after or {})
     if target_kind == "claim":
-        # Every claim correction is a polarity -> retracted flip.
+        # The claim-validity pass (#173) writes valid_during; every other claim
+        # correction is a polarity -> retracted flip.
+        if "valid_during" in keys:
+            return "ended" if (after or {}).get("valid_during") else "reopened"
         return "retract"
     if target_kind == "entity":
         return _entity_change_type(keys, after or {})

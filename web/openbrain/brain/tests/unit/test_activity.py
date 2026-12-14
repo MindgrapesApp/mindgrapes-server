@@ -330,3 +330,13 @@ def test_get_activity_binds_limit_probe_and_offset(monkeypatch):
     assert params["offset"] == 40
     assert page["events"] == []
     assert page["has_more"] is False
+
+
+def test_change_type_claim_validity_end_and_reopen():
+    ended = {"superseded_by": "c2", "valid_during": '(,"2026-07-24 14:02:00+00")'}
+    reopened = {"superseded_by": None, "valid_during": None}
+    assert _change_type("claim", reopened, ended) == "ended"
+    assert _change_type("claim", ended, reopened) == "reopened"
+    assert _change_type("claim", {"polarity": "asserted"}, {"polarity": "retracted"}) == (
+        "retract"
+    )

@@ -679,6 +679,7 @@ def attach_claim_details(rows: list[dict], viewer: str | None) -> list[dict]:
             """
             select c.id::text as claim_id, c.predicate_detail, c.object_literal,
                    s.canonical_name as subject_name,
+                   upper(c.valid_during) as valid_until,
                    coalesce(live.id, o.id)::text as object_id,
                    coalesce(live.canonical_name, o.canonical_name) as object_name
               from brain.claims c
@@ -723,6 +724,7 @@ def attach_claim_details(rows: list[dict], viewer: str | None) -> list[dict]:
             row["predicate_detail"],
             row["object_name"],
             row["object_literal"],
+            claim.get("valid_until"),
         )
         row["source_id"] = src["id"] if src else None
         row["source_excerpt"] = src["excerpt"] if src else None

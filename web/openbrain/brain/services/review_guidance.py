@@ -218,11 +218,16 @@ def contradiction_guidance():
     )
 
 
-def claim_statement(subject_name, predicate, predicate_detail, object_name, literal):
-    """One claim as a readable line: subject, predicate (or its detail), object."""
+def claim_statement(
+    subject_name, predicate, predicate_detail, object_name, literal, valid_until=None
+):
+    """One claim as a readable line: subject, predicate (or its detail), object,
+    and "(until YYYY-MM-DD)" when the claim-validity pass ended it (#173)."""
     verb = predicate_detail if predicate == "other" and predicate_detail else predicate
     parts = [subject_name or "(entity)", verb]
     obj = object_name or literal
     if obj:
         parts.append(obj)
+    if valid_until is not None:
+        parts.append(f"(until {valid_until.date().isoformat()})")
     return " ".join(parts)
