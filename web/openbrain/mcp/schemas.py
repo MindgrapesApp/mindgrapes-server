@@ -360,6 +360,32 @@ class UnmergeEntityResult(BaseModel):
     correction_event_id: str
 
 
+class RetireOrphan(BaseModel):
+    entity_id: str
+    canonical_name: str
+    kind: str
+
+
+class RetireEntityResult(BaseModel):
+    entity_id: str
+    canonical_name: str
+    kind: str
+    notes: int
+    claims: int
+    orphans: list[RetireOrphan]
+    merge_candidates: list[str]
+    guesses: list[str]
+    # Set on an apply; absent on a dry run, which writes nothing.
+    retired_at: str | None = None
+    correction_event_id: str | None = None
+
+
+class UnretireEntityResult(BaseModel):
+    entity_id: str
+    prior_retired_at: str
+    correction_event_id: str
+
+
 class UpdateExperienceResult(BaseModel):
     id: str
     changed_fields: list[str]
@@ -459,6 +485,10 @@ class MergeCandidateItem(ReviewBrief):
     entity_b_notes: int | None = None
     stakes_notes: int | None = None
     stakes_claims: int | None = None
+    entity_a_claims: int | None = None
+    entity_b_claims: int | None = None
+    entity_a_live_notes: int | None = None
+    entity_b_live_notes: int | None = None
 
 
 class LowConfidenceClaimItem(ReviewBrief):

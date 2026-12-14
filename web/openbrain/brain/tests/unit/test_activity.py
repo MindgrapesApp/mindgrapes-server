@@ -192,6 +192,23 @@ def test_change_type_entity_kept_apart():
 # --- _format_row: chip, target/secondary links, diff, parsing ---
 
 
+def test_change_type_entity_retire():
+    # #128 S2: retire's after lists the closed review rows, not a rename.
+    before = {"retired_at": None, "retired_reason": None}
+    after = {"retired_at": "2026-12-13T12:00:00+00:00", "closed_merge_candidates": []}
+    assert _change_type("entity", before, after) == "retire"
+
+
+def test_change_type_entity_unretire():
+    before = {"retired_at": "2026-12-13T12:00:00+00:00", "retired_reason": "junk"}
+    assert _change_type("entity", before, {"retired_at": None}) == "unretire"
+
+
+def test_change_type_unmerge_that_skipped_a_pair_is_still_unmerge():
+    after = {"merged_into": None, "skipped_merge_candidate": "mc-1"}
+    assert _change_type("entity", {"merged_into": "w"}, after) == "unmerge"
+
+
 def test_format_supersede_row_labels_and_links_experience(monkeypatch):
     ev = _one(
         monkeypatch,

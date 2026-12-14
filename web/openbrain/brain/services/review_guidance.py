@@ -59,6 +59,32 @@ def merge_guidance(name_a, name_b):
     )
 
 
+def _count(n, word):
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def retire_action(name, notes, claims):
+    """(label, kind, effect) for retiring one side of a merge card (#128 S2).
+
+    notes is the side's live-note count, claims its visible-claim count; the
+    label says nothing depends on it only when both are 0.
+    """
+    who = name or "this entity"
+    if notes == 0 and claims == 0:
+        detail = "nothing depends on it"
+    else:
+        detail = f"{_count(notes, 'note')}, {_count(claims, 'claim')}"
+    return (
+        f'Retire "{who}" ({detail})',
+        "retire",
+        (
+            f"Marks {who} as not a real thing and hides it and its claims. Its notes "
+            "stay. This card and its other open review items close. Reversible "
+            "with unretire_entity."
+        ),
+    )
+
+
 def correction_guidance(plan, target_kind):
     """Guidance for a proposed correction; plan is the dispatch plan or None."""
     if plan is None:

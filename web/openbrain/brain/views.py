@@ -315,6 +315,10 @@ _REFUSAL_TEXT = {
     "entity_merged": (
         "One of these entities changed while you were reviewing. Reload and try again"
     ),
+    "entity_retired": (
+        "One of these entities was retired while you were reviewing. Reload and "
+        "try again"
+    ),
     "invalid_winner": "Pick one of the two entities to keep",
     "nothing_to_move": (
         "Nothing to move: the note no longer links to that entity, or never did. "
@@ -476,6 +480,10 @@ _GUESS_REFUSAL_TEXT = {
     "entity_merged": (
         "The entity it would move to was merged into another while you were "
         "reviewing. Submit again to retry"
+    ),
+    "entity_retired": (
+        "The entity it would move to was retired while you were reviewing. "
+        "Submit again to retry"
     ),
     "not_a_guess": "This is not a guessed link",
 }

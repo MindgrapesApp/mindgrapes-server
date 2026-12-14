@@ -270,3 +270,43 @@ def test_merge_pair_whose_side_lost_its_last_live_mention_leaves_the_queue():
 
     visible = [m["id"] for m in review_queue("merge_candidates")["merge_candidates"]]
     assert w["pair"] not in visible
+
+
+def _entity_claim(subject, obj, note):
+    cid = _id()
+    with connection.cursor() as cur:
+        cur.execute(
+            "insert into brain.claims (id, subject_id, predicate, object_entity_id, "
+            "confidence) values (%s::uuid, %s::uuid, 'works_at', %s::uuid, 0.9)",
+            [cid, subject, obj],
+        )
+        cur.execute(
+            "insert into brain.claim_sources (claim_id, experience_id, support_kind, "
+            "source_confidence, extracted_by) values "
+            "(%s::uuid, %s::uuid, 'verbatim', 0.9, 'itest')",
+            [cid, note],
+        )
+    return cid
+
+
+def test_a_claim_to_a_retired_entity_does_not_keep_a_counterparty_alive():
+    # #128 S2: the only other link is a claim to a retired entity, which is hidden.
+    w = _world()
+    tag = _tag()
+    counterparty = _entity(f"Zqcounter {tag}")
+    retired = _entity(f"Zqretired {tag}")
+    _mention(w["junk"], counterparty)
+    _mention(w["junk"], retired)
+    _entity_claim(counterparty, retired, w["keeper"])
+    with connection.cursor() as cur:
+        cur.execute(
+            "update brain.entities set retired_at = now() where id = %s::uuid",
+            [retired],
+        )
+
+    cascade = retract_preview(VIEWER, [w["junk"]])["cascade"]
+
+    orphaned = [e["entity_id"] for e in cascade["entities_orphaned"]]
+    kept = [e["entity_id"] for e in cascade["entities_kept"]]
+    assert counterparty in orphaned
+    assert retired not in orphaned + kept

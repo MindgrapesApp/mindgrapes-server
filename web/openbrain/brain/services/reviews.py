@@ -18,6 +18,7 @@ from openbrain.brain.auth import can_viewer_read
 from openbrain.brain.db import brain_cursor, dictfetchall, parse_json
 from openbrain.brain.exceptions import (
     EntityMerged,
+    EntityRetired,
     ExperienceNotFound,
     NotOwner,
     ReviewActionRefused,
@@ -568,19 +569,57 @@ def attach_entity_names(rows: list[dict], surface: str) -> list[dict]:
         ent = lookup.get(side_id)
         return ent["merged_into"] if ent and ent["merged_into"] else side_id
 
+    side_claims: dict[str, int] = {}
+    live_notes: dict[str, int] = {}
+    if surface == "merge_candidates":
+        live_ids = list(
+            {_live_id(row.get(s)) for row in rows for s in id_fields if row.get(s)}
+        )
+        side_claims, live_notes = _side_retire_counts(live_ids)
+
     for row in rows:
         if surface == "merge_candidates":
             for side in ("entity_a", "entity_b"):
+                live = _live_id(row.get(side))
                 # Name a side merged elsewhere by its live entity (#167).
-                ent = lookup.get(_live_id(row.get(side))) or lookup.get(row.get(side))
+                ent = lookup.get(live) or lookup.get(row.get(side))
                 row[f"{side}_name"] = ent["canonical_name"] if ent else None
                 row[f"{side}_kind"] = ent["kind"] if ent else None
-                row[f"{side}_count"] = counts.get(_live_id(row.get(side)), 0)
+                row[f"{side}_count"] = counts.get(live, 0)
+                # What retiring this side hides (#128 S2): the same counts a
+                # retire_entity dry run gives.
+                row[f"{side}_live_id"] = live
+                row[f"{side}_claims"] = side_claims.get(live, 0)
+                row[f"{side}_live_notes"] = live_notes.get(live, 0)
             row.update(stakes.get(row.get("id"), {}))
         else:
             ent = lookup.get(row.get("subject_id"))
             row["subject_name"] = ent["canonical_name"] if ent else None
     return rows
+
+
+_SIDE_LIVE_NOTES_SQL = """
+    select coalesce(e.merged_into, e.id)::text as live_id,
+           count(distinct m.experience_id)::int as n
+      from brain.entities e
+      join brain.mentions m on m.entity_id = e.id
+      join brain.experiences x on x.id = m.experience_id
+     where coalesce(e.merged_into, e.id) = any(%s::uuid[])
+       and x.deleted_at is null and x.superseded_by is null
+     group by 1
+"""
+
+
+def _side_retire_counts(live_ids: list[str]) -> tuple[dict, dict]:
+    """Visible claims and live notes per live side, over it and its members."""
+    if not live_ids:
+        return {}, {}
+    with brain_cursor() as cursor:
+        cursor.execute(SIDE_CLAIMS_SQL, [live_ids])
+        claims = {r["live_id"]: r["n"] for r in dictfetchall(cursor)}
+        cursor.execute(_SIDE_LIVE_NOTES_SQL, [live_ids])
+        notes = {r["live_id"]: r["n"] for r in dictfetchall(cursor)}
+    return claims, notes
 
 
 def attach_correction_targets(rows: list[dict], viewer: str | None) -> list[dict]:
@@ -1072,6 +1111,10 @@ def _refusal(exc: Exception) -> ReviewActionRefused | None:
             code="entity_merged",
             entity_id=exc.entity_id,
             merged_into=exc.merged_into,
+        )
+    if isinstance(exc, EntityRetired):
+        return ReviewActionRefused(
+            str(exc), code="entity_retired", entity_id=exc.entity_id
         )
     if isinstance(exc, ValueError):
         return ReviewActionRefused(str(exc))

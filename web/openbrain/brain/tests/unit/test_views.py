@@ -1911,6 +1911,38 @@ def test_review_action_refusal_routes_on_its_code_not_its_text(
     assert "no such repair" not in body
 
 
+def test_merge_refusal_for_a_retired_side_hides_the_service_text(
+    client, admin, monkeypatch
+):
+    from openbrain.brain.exceptions import ReviewActionRefused
+
+    client.force_login(admin)
+    rid = "11111111-1111-1111-1111-111111111111"
+    _patch_review(
+        monkeypatch,
+        counts=_counts(merge_candidates=1),
+        queue={"merge_candidates": [_merge_row(rid)]},
+    )
+    monkeypatch.setattr(
+        "openbrain.brain.views.attach_entity_names", lambda rows, surface: rows
+    )
+
+    def _raise(*a, **k):
+        raise ReviewActionRefused(
+            "merge_entities: loser_id 2222 is retired; unretire it first",
+            code="entity_retired",
+            entity_id="2222",
+        )
+
+    monkeypatch.setattr("openbrain.brain.views.resolve_merge_candidate", _raise)
+    body = client.post(
+        _action_url("merge_candidates", rid, "confirm"), {"winner_id": "3333"}
+    ).content.decode()
+    assert 'data-testid="review-action-error"' in body
+    assert "loser_id" not in body
+    assert "2222" not in body
+
+
 @pytest.mark.parametrize(
     ("code", "reason"),
     [
