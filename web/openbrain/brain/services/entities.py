@@ -505,6 +505,7 @@ def split_entity(
         raise ValueError("split_entity: experience_ids must be a non-empty array")
 
     with transaction.atomic(), brain_cursor() as cursor:
+        lock_claim_validity(cursor)
         cursor.execute(
             "select id::text, kind::text as kind, merged_into::text "
             "from brain.entities where id = %s::uuid for update",
@@ -582,6 +583,7 @@ def split_entity(
             reason=reason,
             created_by=created_by,
         )
+        reconcile_claim_validity(cursor)
 
     return {
         "source_entity_id": source_entity_id,

@@ -3,7 +3,10 @@
 Each function backs one Brain UI view (#101)
 and returns plain dicts for the templates. Viewer filtering and the
 identical-404 privacy rule live here; claims stay
-unfiltered — a documented soft-privacy leak.
+unfiltered — a documented soft-privacy leak. The leak covers a claim's
+valid_until and superseded_by too (#173): the claim-validity pass ignores owner
+and visibility, so a claim on a readable note can carry an end date taken from
+another member's private note, here and on the MCP claim reads.
 """
 
 import logging

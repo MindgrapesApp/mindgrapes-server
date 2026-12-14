@@ -8,12 +8,13 @@ from openbrain.brain.consolidation import handle_notification
 from openbrain.brain.nlp.surfaces import Verdict
 from openbrain.brain.services.claim_validity import reconcile_claim_validity
 from openbrain.brain.services.deletes import retract_experiences, soft_delete_experience
-from openbrain.brain.services.edits import edit_experience
+from openbrain.brain.services.edits import edit_experience, update_experience
 from openbrain.brain.services.entities import (
     confirm_claim,
     merge_entities,
     retract_claim,
     split_claims,
+    split_entity,
     unmerge_entity,
 )
 from openbrain.brain.services.forget import forget_entities
@@ -182,6 +183,23 @@ def test_split_claims_moving_the_ender_off_the_subject_reopens():
     split_claims(shape["p"], shape["b"], {"canonical_name": f"Zqsplit {seed.tag()}"})
 
     assert _ended_by(shape["works"]) is None
+
+
+def test_split_entity_moving_the_ender_note_off_the_subject_reopens():
+    shape = _ended_woundy()
+
+    split_entity(shape["p"], [shape["b"]], {"canonical_name": f"Zqsplit {seed.tag()}"})
+
+    assert _ended_by(shape["works"]) is None
+
+
+def test_update_experience_backdating_the_ender_note_reopens():
+    shape = _ended_woundy()
+
+    update_experience(None, shape["b"], {"occurred_at": "2026-01-01T00:00:00+00:00"})
+
+    assert _ended_by(shape["works"]) is None
+    assert _until(shape["works"]) is None
 
 
 def test_soft_delete_of_the_ender_note_reopens():
@@ -374,3 +392,32 @@ def test_forgetting_the_ender_subject_clears_both_columns():
     forget_entities([loser], actor="itest")
 
     assert seed.validity(works) == (None, None, None)
+
+
+def test_forgetting_the_first_ender_hands_the_end_to_the_next_ender():
+    p, o = seed.entity("person"), seed.entity("org")
+    loser = seed.entity("person", merged_into=p)
+    works = seed.claim(p, o, seed.note(occurred_at=seed.A_AT))
+    seed.claim(
+        loser,
+        o,
+        seed.note(occurred_at=seed.B_AT),
+        predicate="used_to_work_at",
+        confidence=0.95,
+    )
+    later_at = seed.B_AT.replace(month=9)
+    second = seed.claim(
+        p,
+        o,
+        seed.note(occurred_at=later_at),
+        predicate="used_to_work_at",
+        confidence=0.95,
+    )
+    _reconcile()
+    assert _until(works) == seed.B_AT
+
+    forget_entities([loser], actor="itest")
+
+    assert _ended_by(works) == second
+    assert _until(works) == later_at
+    assert len(seed.pass_events(works)) == 2

@@ -415,6 +415,7 @@ def update_experience(
         )
 
     with transaction.atomic(), brain_cursor() as cursor:
+        lock_claim_validity(cursor)
         cursor.execute(
             "select id::text, occurred_at, metadata, source_ref, owner, "
             "visibility::text as visibility from brain.experiences "
@@ -443,6 +444,7 @@ def update_experience(
             "update brain.experiences set " + ", ".join(sets) + " where id = %s::uuid",
             params,
         )
+        reconcile_claim_validity(cursor)
         correction_id = record_correction(
             cursor,
             target_kind="experience",
