@@ -26,6 +26,7 @@ class ProvenanceClaim(BaseModel):
     source_confidence: float | None
     extracted_by: str | None
     superseded_by: str | None
+    valid_until: str | None = None
 
 
 class HybridSearchHit(BaseModel):
@@ -112,6 +113,8 @@ class ExperienceSourcedClaim(BaseModel):
     support_kind: str
     source_confidence: float | None
     extracted_by: str | None
+    valid_until: str | None = None
+    superseded_by: str | None = None
     subject: ExperienceClaimEntity
     object: ExperienceClaimObject
 

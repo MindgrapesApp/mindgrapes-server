@@ -54,6 +54,7 @@ _PROVENANCE_SQL = f"""
            c.polarity::text       as polarity,
            c.confidence           as confidence,
            c.superseded_by::text  as superseded_by,
+           upper(c.valid_during)  as valid_until,
            cs.support_kind::text  as support_kind,
            cs.source_confidence   as source_confidence,
            cs.extracted_by        as extracted_by
@@ -79,6 +80,7 @@ _PROVENANCE_FIELDS = (
     "source_confidence",
     "extracted_by",
     "superseded_by",
+    "valid_until",
 )
 
 

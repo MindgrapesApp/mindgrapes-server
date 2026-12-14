@@ -36,8 +36,8 @@ def note(content=None, *, occurred_at=None, captured_at=None):
     with connection.cursor() as cur:
         cur.execute(
             "insert into brain.experiences (id, content, embedding, owner, visibility, "
-            "occurred_at, consolidation_status) values (%s::uuid, %s, %s::vector, "
-            "'itest', 'private', %s, 'complete')",
+            "occurred_at, consolidation_status, source_kind) values (%s::uuid, %s, "
+            "%s::vector, 'itest', 'private', %s, 'complete', 'manual')",
             [eid, content or f"a validity note {tag()}", VEC, occurred_at],
         )
         if captured_at is not None:

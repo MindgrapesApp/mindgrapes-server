@@ -91,6 +91,8 @@ _EXPERIENCE_CLAIMS_SQL = f"""
            cs.support_kind::text  as support_kind,
            cs.source_confidence   as source_confidence,
            cs.extracted_by        as extracted_by,
+           upper(c.valid_during)  as valid_until,
+           c.superseded_by::text  as superseded_by,
            json_build_object(
              'id', sub.id::text,
              'canonical_name', sub.canonical_name,
@@ -300,7 +302,8 @@ def _entity_claims_sql(column: str) -> str:
                  'literal', c.object_literal
                ) as object,
                (select count(*)::int from brain.claim_sources cs
-                 where cs.claim_id = c.id) as source_count
+                 where cs.claim_id = c.id) as source_count,
+               upper(c.valid_during) as valid_until
           from brain.claims c
           join brain.entities sub on sub.id = c.subject_id
           left join brain.entities obj on obj.id = c.object_entity_id
