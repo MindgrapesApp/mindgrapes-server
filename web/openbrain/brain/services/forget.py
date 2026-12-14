@@ -54,7 +54,7 @@ _CLAIMS_SQL = """
 """
 
 _UNSUPERSEDE_SQL = """
-    update brain.claims set superseded_by = null
+    update brain.claims set superseded_by = null, valid_during = null
      where superseded_by = any(%(claims)s::uuid[]) and not (id = any(%(claims)s::uuid[]))
 """
 

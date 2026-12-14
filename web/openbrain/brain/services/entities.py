@@ -22,6 +22,10 @@ from openbrain.brain.db import (
 from openbrain.brain.embeddings import embed_query
 from openbrain.brain.exceptions import EntityMerged, EntityRetired, ReviewActionRefused
 from openbrain.brain.liveness import LIVE_ENTITY_SQL, VISIBLE_CLAIM_SQL
+from openbrain.brain.services.claim_validity import (
+    lock_claim_validity,
+    reconcile_claim_validity,
+)
 from openbrain.brain.services.deletes import orphaned_root_sql
 from openbrain.brain.services.name_matching import recommend_action
 
@@ -215,9 +219,12 @@ def merge_entities(
     Returns {loser_id, winner_id, correction_event_id, alias_appended}.
     """
     with transaction.atomic(), brain_cursor() as cursor:
-        return merge_entities_on_cursor(
+        lock_claim_validity(cursor)
+        result = merge_entities_on_cursor(
             cursor, loser_id, winner_id, reason=reason, created_by=created_by
         )
+        reconcile_claim_validity(cursor)
+    return result
 
 
 def rename_entity(
@@ -294,6 +301,7 @@ def retract_claim(
         raise ValueError("retract_claim: reason is required for audit trail")
 
     with transaction.atomic(), brain_cursor() as cursor:
+        lock_claim_validity(cursor)
         cursor.execute(
             "select id::text, polarity::text as polarity "
             "from brain.claims where id = %s::uuid for update",
@@ -319,6 +327,7 @@ def retract_claim(
             reason=reason,
             created_by=created_by,
         )
+        reconcile_claim_validity(cursor)
 
     return {
         "claim_id": c["id"],
@@ -344,6 +353,7 @@ def confirm_claim(
     ValueError, which /review reads as already handled.
     """
     with transaction.atomic(), brain_cursor() as cursor:
+        lock_claim_validity(cursor)
         cursor.execute(
             "select id::text, polarity::text as polarity, confidence "
             "from brain.claims where id = %s::uuid for update",
@@ -374,6 +384,7 @@ def confirm_claim(
             reason=reason,
             created_by=created_by,
         )
+        reconcile_claim_validity(cursor)
 
     return {
         "claim_id": c["id"],
@@ -861,6 +872,7 @@ def split_claims(
     as in split_mention: the claims of a merged-away guess still sit on it.
     """
     with transaction.atomic(), brain_cursor() as cursor:
+        lock_claim_validity(cursor)
         cursor.execute(
             "select id::text, kind::text as kind, merged_into::text "
             "from brain.entities where id = %s::uuid for update",
@@ -935,6 +947,7 @@ def split_claims(
             reason=reason,
             created_by=created_by,
         )
+        reconcile_claim_validity(cursor)
 
     return {
         "source_entity_id": source_entity_id,
@@ -958,6 +971,7 @@ def unmerge_entity(
     them risks clobbering legitimate search surface.
     """
     with transaction.atomic(), brain_cursor() as cursor:
+        lock_claim_validity(cursor)
         cursor.execute(
             "select id::text, merged_into::text "
             "from brain.entities where id = %s::uuid for update",
@@ -1079,6 +1093,7 @@ def unmerge_entity(
             reason=reason,
             created_by=created_by,
         )
+        reconcile_claim_validity(cursor)
 
     return {
         "entity_id": e["id"],

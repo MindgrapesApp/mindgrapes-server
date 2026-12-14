@@ -26,6 +26,10 @@ from openbrain.brain.exceptions import (
 )
 from openbrain.brain.liveness import LIVE_ROOT_SQL, VISIBLE_CLAIM_SQL
 from openbrain.brain.services import deletes, entities, guess_checks, review_guidance
+from openbrain.brain.services.claim_validity import (
+    lock_claim_validity,
+    reconcile_claim_validity,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1418,6 +1422,7 @@ def resolve_merge_candidate(
     # both back and leaves the row pending.
     try:
         with transaction.atomic(), brain_cursor() as cursor:
+            lock_claim_validity(cursor)
             outcome = entities.merge_entities_on_cursor(
                 cursor, loser_id, winner_id, reason=reason, created_by=created_by
             )
@@ -1426,6 +1431,7 @@ def resolve_merge_candidate(
                 "resolved_at = now() where id = %s::uuid and status = 'pending'",
                 [candidate_id],
             )
+            reconcile_claim_validity(cursor)
     except ValueError as exc:
         raise _refusal(exc) from exc
     return {

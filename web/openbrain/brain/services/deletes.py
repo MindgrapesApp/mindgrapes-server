@@ -30,6 +30,10 @@ from django.db import transaction
 
 from openbrain.brain.auth import can_edit_visibility, can_viewer_read
 from openbrain.brain.db import brain_cursor, dictfetchall, record_correction
+from openbrain.brain.services.claim_validity import (
+    lock_claim_validity,
+    reconcile_claim_validity,
+)
 from openbrain.brain.exceptions import ExperienceNotFound, NotOwner, Superseded
 from openbrain.brain.liveness import VISIBLE_CLAIM_SQL
 
@@ -334,6 +338,7 @@ def _apply_retract(
             reason=reason,
             created_by=created_by,
         )
+    reconcile_claim_validity(cursor)
     return {
         "deleted_at": deleted,
         "retracted_claim_ids": claim_ids,
@@ -356,6 +361,7 @@ def soft_delete_experience(
     delete by ui-session:<viewer>); resolve_correction passes its own.
     """
     with transaction.atomic(), brain_cursor() as cursor:
+        lock_claim_validity(cursor)
         cursor.execute(_RETRACT_LOCK_SQL)
         cursor.execute(_SELECT_SQL, [experience_id])
         rows = dictfetchall(cursor)
@@ -444,6 +450,7 @@ def retract_experiences(viewer: str, experience_ids: list[str]) -> dict:
     writes nothing when it does.
     """
     with transaction.atomic(), brain_cursor() as cursor:
+        lock_claim_validity(cursor)
         cursor.execute(_RETRACT_LOCK_SQL)
         cursor.execute(_BATCH_SELECT_SQL + " for update", [experience_ids])
         rows = dictfetchall(cursor)
