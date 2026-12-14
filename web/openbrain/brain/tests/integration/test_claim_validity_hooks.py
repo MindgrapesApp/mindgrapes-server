@@ -137,13 +137,26 @@ def _split_orgs():
     return {"p": p, "o": o, "o2": o2, "works": works, "ender": ender}
 
 
-def test_merge_entities_ends_and_unmerge_reopens():
+def test_merge_entities_ends():
     s = _split_orgs()
 
     merge_entities(s["o2"], s["o"])
+
+    assert _ended_by(s["works"]) == s["ender"]
+
+
+def test_unmerge_entity_reopens():
+    s = _split_orgs()
+    with connection.cursor() as cur:
+        cur.execute(
+            "update brain.entities set merged_into = %s::uuid where id = %s::uuid",
+            [s["o"], s["o2"]],
+        )
+    _reconcile()
     assert _ended_by(s["works"]) == s["ender"]
 
     unmerge_entity(s["o2"])
+
     assert _ended_by(s["works"]) is None
 
 

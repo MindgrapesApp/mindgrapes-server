@@ -1335,3 +1335,19 @@ def test_merge_page_shows_stakes_from_the_loader_without_a_second_query(
 
     assert resp.status_code == 200
     assert f"review-item-{mc}" in resp.content.decode()
+
+
+def test_contradictions_skip_a_claim_the_validity_pass_ended():
+    from openbrain.brain.services.claim_validity import reconcile_claim_validity
+    from openbrain.brain.tests.integration import _validity_seed as seed
+
+    badge_before = pending_reviews()["contradictions"]
+    shape = seed.woundy()
+    with connection.cursor() as cur:
+        reconcile_claim_validity(cur)
+    assert seed.validity(shape["works"])[2] == shape["ender"]
+
+    q = review_queue("contradictions")
+
+    assert shape["works"] not in {r["claim_id"] for r in q["contradictions"]}
+    assert pending_reviews()["contradictions"] == badge_before

@@ -372,6 +372,7 @@ _PENDING_REVIEWS_SQL = f"""
         as low_confidence_claims,
       (select count(*) from brain.claims c
         where c.superseded_by is not null
+          and c.valid_during is null
           and c.polarity <> 'retracted'
           and {VISIBLE_CLAIM_SQL.format(claim="c")})::int as contradictions,
       (select count(*) from brain.disambiguations d

@@ -445,6 +445,7 @@ def _load_contradictions(cursor) -> list[dict]:
                c.predicate            as predicate
           from brain.claims c
          where c.superseded_by is not null
+           and c.valid_during is null
            and c.polarity <> 'retracted'
            and {_VISIBLE_C}
          order by c.created_at desc
