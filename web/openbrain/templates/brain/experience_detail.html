@@ -110,7 +110,7 @@
     {% if claims_sourced_here %}
       <ul>
         {% for claim in claims_sourced_here %}
-          <li class="mb-2">{% include "brain/_claim_line.html" %}</li>
+          <li class="mb-2" data-testid="claim-row" data-claim-id="{{ claim.claim_id }}">{% include "brain/_claim_line.html" %}</li>
         {% endfor %}
       </ul>
     {% else %}

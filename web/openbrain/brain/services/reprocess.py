@@ -15,6 +15,10 @@ from openbrain.brain.consolidation import CONSOLIDATION_EXTRACTED_BY, UNREVIEWED
 from openbrain.brain.db import brain_cursor, dictfetchall, record_correction
 from openbrain.brain.extraction.claims import CLAIM_SYSTEM_PROMPT, DEFAULT_MODEL
 from openbrain.brain.liveness import LIVE_ENTITY_SQL
+from openbrain.brain.services.claim_validity import (
+    lock_claim_validity,
+    reconcile_claim_validity,
+)
 from openbrain.brain.services.claim_writer import (
     load_experience_bindings,
     new_accumulator,
@@ -756,6 +760,7 @@ def _reprocess_locked(
             }
         ),
     )
+    reconcile_claim_validity(cursor)
     if dry_run:
         transaction.set_rollback(True)
     return entry
@@ -778,6 +783,7 @@ def reprocess_experience(
         return _report_entry(experience_id, "skipped", "extraction error")
     try:
         with transaction.atomic(), brain_cursor() as cursor:
+            lock_claim_validity(cursor)
             return _reprocess_locked(
                 cursor,
                 experience_id,

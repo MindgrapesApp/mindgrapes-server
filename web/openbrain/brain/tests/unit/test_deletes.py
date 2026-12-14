@@ -17,6 +17,19 @@ from openbrain.brain.tests.unit._support import StubCursor, patch_brain_cursor
 
 pytestmark = pytest.mark.django_db
 
+
+@pytest.fixture(autouse=True)
+def _no_claim_validity_pass(monkeypatch):
+    """StubCursor pops one queued result per execute; the #173 pass's lock and plan
+    queries would drain it. The pass and every hook are covered in integration."""
+    monkeypatch.setattr(
+        "openbrain.brain.services.deletes.lock_claim_validity", lambda cursor: None
+    )
+    monkeypatch.setattr(
+        "openbrain.brain.services.deletes.reconcile_claim_validity", lambda cursor: None
+    )
+
+
 ID = "11111111-1111-1111-1111-111111111111"
 _DEL = "openbrain.brain.services.deletes"
 _DT = datetime(2026, 6, 20, 12, 0, tzinfo=UTC)

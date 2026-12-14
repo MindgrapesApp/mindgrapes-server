@@ -11,6 +11,10 @@ from django.db import connections, transaction
 from openbrain.brain.db import brain_cursor, dictfetchall, to_vector_literal
 from openbrain.brain.embeddings import embed_query
 from openbrain.brain.extraction.claims import extract_claims
+from openbrain.brain.services.claim_validity import (
+    lock_claim_validity,
+    reconcile_claim_validity,
+)
 from openbrain.brain.services.claim_writer import (
     load_experience_bindings,
     new_accumulator,
@@ -209,6 +213,7 @@ def handle_notification(
     acc["spacy_ms"] = round(spacy_ms)
     try:
         with transaction.atomic(), brain_cursor() as cursor:
+            lock_claim_validity(cursor)
             # What the capture already resolved wins over re-resolving the surfaces
             # the extractor emitted (#73).
             bindings = load_experience_bindings(cursor, row["id"])
@@ -223,6 +228,7 @@ def handle_notification(
                     bindings,
                     review_surface,
                 )
+            reconcile_claim_validity(cursor)
             cursor.execute(_SET_STATUS_SQL, ["complete", row["id"]])
     except Exception as err:  # noqa: BLE001 — a failed write is also a retry.
         next_status = decide_after_failure(attempts, max_attempts)

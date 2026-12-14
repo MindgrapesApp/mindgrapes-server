@@ -26,6 +26,10 @@ from openbrain.brain.exceptions import (
 )
 from openbrain.brain.liveness import LIVE_ROOT_SQL, VISIBLE_CLAIM_SQL
 from openbrain.brain.services import deletes, entities, guess_checks, review_guidance
+from openbrain.brain.services.claim_validity import (
+    lock_claim_validity,
+    reconcile_claim_validity,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -441,6 +445,7 @@ def _load_contradictions(cursor) -> list[dict]:
                c.predicate            as predicate
           from brain.claims c
          where c.superseded_by is not null
+           and c.valid_during is null
            and c.polarity <> 'retracted'
            and {_VISIBLE_C}
          order by c.created_at desc
@@ -674,6 +679,7 @@ def attach_claim_details(rows: list[dict], viewer: str | None) -> list[dict]:
             """
             select c.id::text as claim_id, c.predicate_detail, c.object_literal,
                    s.canonical_name as subject_name,
+                   upper(c.valid_during) as valid_until,
                    coalesce(live.id, o.id)::text as object_id,
                    coalesce(live.canonical_name, o.canonical_name) as object_name
               from brain.claims c
@@ -718,6 +724,7 @@ def attach_claim_details(rows: list[dict], viewer: str | None) -> list[dict]:
             row["predicate_detail"],
             row["object_name"],
             row["object_literal"],
+            claim.get("valid_until"),
         )
         row["source_id"] = src["id"] if src else None
         row["source_excerpt"] = src["excerpt"] if src else None
@@ -1418,6 +1425,7 @@ def resolve_merge_candidate(
     # both back and leaves the row pending.
     try:
         with transaction.atomic(), brain_cursor() as cursor:
+            lock_claim_validity(cursor)
             outcome = entities.merge_entities_on_cursor(
                 cursor, loser_id, winner_id, reason=reason, created_by=created_by
             )
@@ -1426,6 +1434,7 @@ def resolve_merge_candidate(
                 "resolved_at = now() where id = %s::uuid and status = 'pending'",
                 [candidate_id],
             )
+            reconcile_claim_validity(cursor)
     except ValueError as exc:
         raise _refusal(exc) from exc
     return {
@@ -1492,6 +1501,9 @@ def resolve_disambiguation(
     minting a new one. Default None keeps the single-reject and MCP behavior.
     """
     with transaction.atomic(), brain_cursor() as cursor:
+        # A reject reaches split_claims, which runs the claim-validity pass; take
+        # its lock before the disambiguation row lock so the lock order holds (#173).
+        lock_claim_validity(cursor)
         cursor.execute(
             """
             select token::text as token, question, options, context, status

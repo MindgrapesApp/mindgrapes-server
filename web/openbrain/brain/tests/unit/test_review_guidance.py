@@ -1,5 +1,7 @@
 # ABOUTME: Unit tests for the /review card guidance builders (#143 S2).
 # ABOUTME: Asserts which default and per-button effect applies, not exact wording.
+from datetime import UTC, datetime
+
 from openbrain.brain.services import review_guidance
 from openbrain.brain.services.review_guidance import (
     claim_statement,
@@ -153,3 +155,12 @@ def test_retire_action_says_nothing_depends_only_when_both_counts_are_zero():
     assert "5" in claimed[0]
     assert "Ada" in empty[0]
     assert all(effect for _, _, effect in (empty, noted, claimed))
+
+
+def test_claim_statement_marks_an_ended_claim_with_its_end_date():
+    until = datetime(2026, 7, 24, 14, 2, tzinfo=UTC)
+    text = claim_statement("Ada", "works_at", None, "Acme", None, valid_until=until)
+    assert text == "Ada works_at Acme (until 2026-07-24)"
+    assert claim_statement("Ada", "works_at", None, "Acme", None, valid_until=None) == (
+        "Ada works_at Acme"
+    )

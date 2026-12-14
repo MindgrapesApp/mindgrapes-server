@@ -336,6 +336,7 @@ def _claim_statements(ids: list[str]) -> dict[str, str]:
             """
             select c.id::text as id, c.predicate, c.predicate_detail,
                    c.object_literal, s.canonical_name as subject_name,
+                   upper(c.valid_during) as valid_until,
                    coalesce(live.canonical_name, o.canonical_name) as object_name
               from brain.claims c
               join brain.entities s on s.id = c.subject_id
@@ -352,6 +353,7 @@ def _claim_statements(ids: list[str]) -> dict[str, str]:
                 r["predicate_detail"],
                 r["object_name"],
                 r["object_literal"],
+                r["valid_until"],
             )
             for r in dictfetchall(cursor)
         }

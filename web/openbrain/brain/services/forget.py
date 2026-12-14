@@ -4,6 +4,10 @@ from django.db import transaction
 
 from openbrain.brain.db import brain_cursor, dictfetchall, record_correction
 from openbrain.brain.liveness import ROOT_ENTITY_SQL
+from openbrain.brain.services.claim_validity import (
+    lock_claim_validity,
+    reconcile_claim_validity,
+)
 from openbrain.brain.services.code_names import is_code_entity
 from openbrain.brain.services.reviews import PROVISIONAL_BINDING_KIND
 
@@ -53,6 +57,9 @@ _CLAIMS_SQL = """
      where subject_id = any(%(ids)s::uuid[]) or object_entity_id = any(%(ids)s::uuid[])
 """
 
+# Clears only the pointer the delete would break. A claim the pass had ended keeps
+# its valid_during, so the reconcile after the deletes sees it and either hands the
+# end to the next ender or reopens it, with an audit row either way.
 _UNSUPERSEDE_SQL = """
     update brain.claims set superseded_by = null
      where superseded_by = any(%(claims)s::uuid[]) and not (id = any(%(claims)s::uuid[]))
@@ -146,6 +153,7 @@ def forget_entities(entity_ids: list[str], *, actor: str) -> dict:
     """
     ids = list(dict.fromkeys(entity_ids))
     with transaction.atomic(), brain_cursor() as cursor:
+        lock_claim_validity(cursor)
         cursor.execute(_LOCK_FAMILY_SQL, {"ids": ids})
         family = dictfetchall(cursor)
         roots = {r["root"] for r in family}
@@ -183,6 +191,7 @@ def forget_entities(entity_ids: list[str], *, actor: str) -> dict:
         cursor.execute(_DELETE_CLAIMS_SQL, params)
         result["claims_deleted"] = cursor.rowcount
         cursor.execute(_DELETE_ENTITIES_SQL, params)
+        reconcile_claim_validity(cursor)
 
         for root in sorted(roots):
             members = [m for m in doomed if m["root"] == root]

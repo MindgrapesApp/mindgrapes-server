@@ -70,7 +70,7 @@
       {% if claims_as_subject %}
         <ul>
           {% for claim in claims_as_subject %}
-            <li class="mb-2">{% include "brain/_claim_line.html" %}</li>
+            <li class="mb-2" data-testid="claim-row" data-claim-id="{{ claim.claim_id }}">{% include "brain/_claim_line.html" %}</li>
           {% endfor %}
         </ul>
       {% else %}
@@ -83,7 +83,7 @@
       {% if claims_as_object %}
         <ul>
           {% for claim in claims_as_object %}
-            <li class="mb-2">{% include "brain/_claim_line.html" %}</li>
+            <li class="mb-2" data-testid="claim-row" data-claim-id="{{ claim.claim_id }}">{% include "brain/_claim_line.html" %}</li>
           {% endfor %}
         </ul>
       {% else %}

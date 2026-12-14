@@ -185,7 +185,10 @@ def activity_log(request):
 # Surfaces shown on /review, in tab order, each with a human label. The first
 # four are actionable (low-confidence claims gained Looks right / Retract in
 # #143); contradictions stays display-only (#137 decision) and deep-links out.
-# Nothing sets claims.superseded_by today, so its tab is hidden while empty.
+# Only claims with superseded_by set and no valid_during land there: the
+# claim-validity pass (#173) sets both on ended claims, which are history, not
+# contradictions. Nothing writes the remaining shape today, so the tab is hidden
+# while empty.
 _REVIEW_SURFACES = (
     ("merge_candidates", "Merge candidates"),
     ("proposed_corrections", "Proposed corrections"),
@@ -217,7 +220,8 @@ _REVIEW_ACTIONS = {
 }
 
 # Tabs left out of /review while their count is zero (#143): nothing writes
-# contradictions, so an always-empty tab is noise. The surface itself stays.
+# contradictions today (see _REVIEW_SURFACES), so an always-empty tab is noise.
+# The surface itself stays.
 _HIDDEN_WHEN_EMPTY = {"contradictions"}
 
 

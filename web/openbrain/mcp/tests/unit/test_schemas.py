@@ -49,11 +49,13 @@ def test_hit_accepts_provenance_block():
             "support_kind": "inferred",
             "source_confidence": None,
             "extracted_by": "consolidation",
-            "superseded_by": None,
+            "superseded_by": "c2",
+            "valid_until": "2026-07-24T14:02:00.000Z",
         }
     ]
     hit = HybridSearchHit(**_hit(provenance=prov))
     assert hit.provenance[0].predicate == "works_at"
+    assert hit.provenance[0].valid_until == "2026-07-24T14:02:00.000Z"
 
 
 def test_list_thoughts_result_shape():

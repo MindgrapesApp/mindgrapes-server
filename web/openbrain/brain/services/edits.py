@@ -31,6 +31,10 @@ from openbrain.brain.db import (
 )
 from openbrain.brain.embeddings import embed_query
 from openbrain.brain.exceptions import ExperienceNotFound, NotOwner
+from openbrain.brain.services.claim_validity import (
+    lock_claim_validity,
+    reconcile_claim_validity,
+)
 
 COSINE_INPLACE_THRESHOLD = 0.95
 
@@ -153,6 +157,7 @@ def edit_experience(
     new_embedding_lit = to_vector_literal(embed_query(content)) if has_content else None
 
     with transaction.atomic(), brain_cursor() as cursor:
+        lock_claim_validity(cursor)
         cursor.execute(_SELECT_SQL, [experience_id])
         rows = dictfetchall(cursor)
         if not rows:
@@ -222,6 +227,7 @@ def edit_experience(
             _retract_paraphrased(
                 cursor, experience_id, paraphrased_claim_retractions, created_by, result
             )
+        reconcile_claim_validity(cursor)
 
     return result
 
@@ -409,6 +415,7 @@ def update_experience(
         )
 
     with transaction.atomic(), brain_cursor() as cursor:
+        lock_claim_validity(cursor)
         cursor.execute(
             "select id::text, occurred_at, metadata, source_ref, owner, "
             "visibility::text as visibility from brain.experiences "
@@ -437,6 +444,7 @@ def update_experience(
             "update brain.experiences set " + ", ".join(sets) + " where id = %s::uuid",
             params,
         )
+        reconcile_claim_validity(cursor)
         correction_id = record_correction(
             cursor,
             target_kind="experience",

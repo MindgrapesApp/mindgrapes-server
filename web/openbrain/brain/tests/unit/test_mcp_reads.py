@@ -40,6 +40,7 @@ def _prov_row(experience_id, claim_id, **overrides):
         "source_confidence": Decimal("0.50"),
         "extracted_by": "consolidation",
         "superseded_by": None,
+        "valid_until": None,
     }
     base.update(overrides)
     return base
@@ -110,3 +111,12 @@ def test_aggregate_stats_top_is_capped_at_ten():
     meta = {"type": "note", "topics": [f"t{i}" for i in range(15)]}
     stats = aggregate_stats([_row(meta, datetime(2026, 6, 20, tzinfo=UTC))])
     assert len(stats["top_topics"]) == 10
+
+
+def test_group_provenance_keeps_valid_until():
+    until = datetime(2026, 7, 24, 14, 2, tzinfo=UTC)
+    grouped = group_provenance(
+        [_prov_row("e1", "c1", valid_until=until, superseded_by="c2")]
+    )
+    assert grouped["e1"][0]["valid_until"] == until
+    assert grouped["e1"][0]["superseded_by"] == "c2"

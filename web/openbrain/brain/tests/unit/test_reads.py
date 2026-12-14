@@ -85,6 +85,8 @@ CLAIM_COLUMNS = [
     "support_kind",
     "source_confidence",
     "extracted_by",
+    "valid_until",
+    "superseded_by",
     "subject",
     "object",
 ]
@@ -130,6 +132,8 @@ def test_get_experience_detail_owner_sees_live_editable(monkeypatch):
         "stated",
         0.8,
         "llm",
+        datetime(2026, 7, 24, 14, 2, tzinfo=UTC),
+        "c9",
         {"id": "ent-1", "canonical_name": "Acme", "kind": "org"},
         {"id": None, "canonical_name": None, "kind": None, "literal": "the app"},
     )
@@ -151,6 +155,10 @@ def test_get_experience_detail_owner_sees_live_editable(monkeypatch):
     assert detail["experience"]["metadata"] == {"k": "v"}  # jsonb text parsed
     assert detail["mentions"][0]["canonical_name"] == "Acme"
     assert detail["claims_sourced_here"][0]["predicate"] == "works_on"
+    assert detail["claims_sourced_here"][0]["valid_until"] == datetime(
+        2026, 7, 24, 14, 2, tzinfo=UTC
+    )
+    assert detail["claims_sourced_here"][0]["superseded_by"] == "c9"
 
 
 def test_get_experience_detail_missing_returns_none(monkeypatch):
@@ -260,6 +268,7 @@ ENTITY_CLAIM_COLUMNS = [
     "subject",
     "object",
     "source_count",
+    "valid_until",
 ]
 AUDIT_COLUMNS = [
     "correction_event_id",
@@ -297,6 +306,7 @@ def test_get_entity_detail_canonical_with_mentions_and_claims(monkeypatch):
         {"id": "ent-1", "canonical_name": "Acme", "kind": "org"},
         {"id": None, "canonical_name": None, "kind": None, "literal": "an app"},
         1,
+        None,
     )
     obj_claim = (
         "c2",
@@ -307,6 +317,7 @@ def test_get_entity_detail_canonical_with_mentions_and_claims(monkeypatch):
         {"id": "ent-9", "canonical_name": "Joe", "kind": "person"},
         {"id": "ent-1", "canonical_name": "Acme", "kind": "org", "literal": None},
         2,
+        datetime(2026, 7, 24, tzinfo=UTC),
     )
     cursor = StubCursor(
         [
@@ -329,6 +340,10 @@ def test_get_entity_detail_canonical_with_mentions_and_claims(monkeypatch):
     assert "<mark>Acme</mark>" in detail["mentions"][0]["content_excerpt"]
     assert detail["claims_as_subject"][0]["predicate"] == "builds"
     assert detail["claims_as_object"][0]["predicate"] == "invested_in"
+    assert detail["claims_as_subject"][0]["valid_until"] is None
+    assert detail["claims_as_object"][0]["valid_until"] == datetime(
+        2026, 7, 24, tzinfo=UTC
+    )
 
 
 def test_get_entity_detail_merged_returns_redirect_shape(monkeypatch):

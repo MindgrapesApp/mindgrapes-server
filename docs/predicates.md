@@ -34,6 +34,26 @@ The list aims for ~20 predicates that cover the dominant relations in a personal
 | `invested_in` | Investment/backing relationship. | `("Seed Capital", invested_in, Fernworks)` |
 | `partnered_with` | Working alongside object on a project; weaker than `works_at`. | `(Fernworks, partnered_with, Acme)` |
 
+## Current-state predicates and what ends them
+
+Claims for a state that can change are read as current until a later claim ends them. The claim-validity pass (`claim_validity.py`, issue #173) owns this. It runs inside every transaction that changes its inputs (consolidation, retract and confirm claim, merges and unmerges, split_claims, deletes, edits, reprocess), and `manage.py reconcile_claim_validity` runs it by hand (a dry run unless `--apply`).
+
+- `works_at` is current-state. It is ended by `used_to_work_at` with the same subject and object.
+- `lives_in` and `reports_to` are current-state but have no ender and are never closed automatically. A "newer claim with a different object ends the older one" rule was measured on a production-scale copy and 10 of 11 closures were wrong (extraction noise, #85). Adding either predicate needs the owner's sign-off after #131 and #85 clean the data.
+- `used_to_work_at` is past by definition and is never ended.
+
+How an end is decided:
+
+- Same subject and same object compare merge roots (`coalesce(merged_into, id)`); literal objects compare `lower(btrim(object_literal))`.
+- Each source note has a clock: `occurred_at`, else the start of `occurred_window`, else the `captured_at` of the earliest note in its supersede lineage. An edit therefore does not re-date its claims. Soft-deleted notes do not count.
+- An ender is eligible when it is `asserted` with confidence 0.6 or more (the review queue's low-confidence cutoff), so an unvetted inferred claim never ends a fact; `confirm_claim` makes it eligible.
+- A target ends when the ender's earliest source is strictly later than the target's latest source. Ties and overlaps (same note, or a works_at re-stated after the ender) are left alone.
+- With several enders, the earliest wins.
+
+What is written: `valid_during = [, ender's earliest clock)` (no start date is invented) and `superseded_by = the ender`. Readers expose `upper(valid_during)` as `valid_until`; a claim is past exactly when `valid_until` is set. Nothing is retracted or hidden. Every change writes a `correction_events` row by `consolidation:claim_validity`, and a claim whose ender goes away is reopened the same way.
+
+`claims.superseded_by` therefore means "ended by this later claim" whenever `valid_during` is set. This replaces the older comment in `init/03-brain.sql` ("a self-fk for explicit retractions"), which cannot be edited because applied init files are frozen. A row with `superseded_by` set and `valid_during` null is not the pass's; it is what the contradictions review surface lists.
+
 ## Communication & content
 
 | Predicate | Meaning | Example triple |
